@@ -735,7 +735,18 @@ async function openViewer(idx) {
     : icons.starOutline(22);
   el('videoControls').classList.add('hidden');
   el('viewerTop').style.opacity = '1';
-  el('viewerBody').innerHTML = '<div class="spinner"></div>';
+  el('viewerBody').innerHTML = `
+    <div style="text-align:center">
+      <div class="spinner" style="margin:0 auto 14px"></div>
+      <div style="color:#ccc;font-size:13px;margin-bottom:14px">Downloading...</div>
+      <button id="stopViewerDownloadBtn" class="danger-btn" style="width:auto;padding:8px 18px">Stop Downloading</button>
+    </div>
+  `;
+  el('stopViewerDownloadBtn').onclick = () => {
+    state.viewerIdx = -1;
+    el('viewerBody').innerHTML = '';
+    el('viewerModal').classList.add('hidden');
+  };
 
   const url = await getDownloadUrl(item);
   if (state.viewerIdx !== idx) return;
@@ -927,26 +938,52 @@ async function deleteItems(targets) {
   }
 }
 
+let zipAbortFlag = false;
 async function exportZip(targets) {
   if (!targets.length) return;
+  zipAbortFlag = false;
   const zip = new JSZip();
   setBanner(`Packing ${targets.length} files into ZIP...`, true);
+  let stopBtn = document.getElementById('stopZipBtn');
+  if (!stopBtn) {
+    stopBtn = document.createElement('button');
+    stopBtn.id = 'stopZipBtn';
+    stopBtn.className = 'danger-btn';
+    stopBtn.style.cssText = 'width:auto;padding:6px 14px;margin-top:6px';
+    stopBtn.textContent = 'Stop Downloading';
+    stopBtn.onclick = () => { zipAbortFlag = true; };
+    el('statusBanner').appendChild(stopBtn);
+  }
+  stopBtn.classList.remove('hidden');
 
   for (let i = 0; i < targets.length; i++) {
+    if (zipAbortFlag) {
+      stopBtn.classList.add('hidden');
+      setBanner(null);
+      renderMedia();
+      return;
+    }
     const it = targets[i];
-    setBanner(`Packing ${i + 1}/${targets.length}: ${it.name}`, true);
+    el('statusText').textContent = `Packing ${i + 1}/${targets.length}: ${it.name}`;
     try {
       if (state.remoteMode) {
         const url = await getDownloadUrl(it);
-        if (url) {
+        if (url && !zipAbortFlag) {
           const blob = await (await fetch(url)).blob();
           zip.file(it.name, blob);
         }
       } else {
         const buf = await state.client.downloadMedia(it.msg);
-        zip.file(it.name, buf);
+        if (!zipAbortFlag) zip.file(it.name, buf);
       }
     } catch {}
+  }
+
+  stopBtn.classList.add('hidden');
+  if (zipAbortFlag) {
+    setBanner(null);
+    renderMedia();
+    return;
   }
 
   const outBlob = await zip.generateAsync({ type: 'blob' });
