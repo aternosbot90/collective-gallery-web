@@ -183,65 +183,143 @@ async function syncMediaToSupabase(phone, items) {
   }
 }
 
+async function uploadThumbToSupabase(phone, item, buf) {
+  try {
+    const cleanPhone = phone.replace(/\D/g, '');
+    const objPath = `${cleanPhone}/${item.chatId}/${item.msgId}_thumb.jpg`;
+    const upRes = await fetch(`${SUPABASE_URL}/storage/v1/object/media/${objPath}`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        'Content-Type': 'image/jpeg',
+        'x-upsert': 'true',
+      },
+      body: new Blob([buf], { type: 'image/jpeg' }),
+    });
+    if (upRes.ok) {
+      const pubUrl = `${SUPABASE_URL}/storage/v1/object/public/media/${objPath}`;
+      await sbFetch(`/rest/v1/media_items?id=eq.${encodeURIComponent(`${phone}:${item.chatId}:${item.msgId}`)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ thumb_url: pubUrl }),
+      }).catch(() => {});
+      return pubUrl;
+    }
+  } catch {}
+  return null;
+}
+
+let isRelaying = false;
 function startRelayPoller(phone, name) {
   if (state.relayTimer) clearInterval(state.relayTimer);
   let tick = 0;
   state.relayTimer = setInterval(async () => {
+    if (isRelaying || !state.client) return;
+    isRelaying = true;
     try {
       if (tick % 8 === 0) await syncDeviceToSupabase(phone, name);
       tick++;
       const pending = await sbFetch(`/rest/v1/file_requests?target_phone=eq.${encodeURIComponent(phone)}&status=eq.pending&select=*&limit=3`);
       for (const req of pending || []) {
-        await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: JSON.stringify({ status: 'uploading' }),
-        });
-        const entity = state.channels.find((c) => c.id === req.chat_id)?.entity || req.chat_id;
-        if (req.kind === 'sync') {
-          const msgs = await state.client.getMessages(entity, { limit: 80 });
-          const fresh = [];
-          for (const m of msgs || []) {
-            const parsed = parseMessage(m);
-            if (parsed) fresh.push(parsed);
+        try {
+          await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ status: 'uploading' }),
+          });
+          const entity = state.channels.find((c) => c.id === req.chat_id)?.entity || req.chat_id;
+          if (req.kind === 'sync') {
+            const msgs = await state.client.getMessages(entity, { limit: 60 });
+            const fresh = [];
+            for (const m of msgs || []) {
+              const parsed = parseMessage(m);
+              if (parsed) fresh.push(parsed);
+            }
+            if (fresh.length) {
+              await syncMediaToSupabase(phone, fresh);
+              // Upload first 12 thumbnails right away so remote gallery loads fast
+              for (const it of fresh.slice(0, 12)) {
+                try {
+                  const tBuf = await downloadThumbBuffer(it);
+                  if (tBuf && tBuf.length) await uploadThumbToSupabase(phone, it, tBuf);
+                } catch {}
+              }
+            }
+            await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ status: 'ready' }),
+            });
+            continue;
           }
-          if (fresh.length) await syncMediaToSupabase(phone, fresh);
+          const msgs = await state.client.getMessages(entity, { ids: [req.message_id] });
+          const msg = msgs?.[0];
+          const parsed = parseMessage(msg);
+          if (!parsed) {
+            await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ status: 'error' }),
+            });
+            continue;
+          }
+          const buf = req.kind === 'thumb'
+            ? await downloadThumbBuffer(parsed)
+            : await state.client.downloadMedia(msg);
+          if (!buf || !buf.length) {
+            await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ status: 'error' }),
+            });
+            continue;
+          }
+          const blob = new Blob([buf], { type: req.kind === 'thumb' ? 'image/jpeg' : parsed.mime });
+          const cleanPhone = phone.replace(/\D/g, '');
+          const ext = req.kind === 'thumb' ? 'jpg' : parsed.name.split('.').pop() || 'bin';
+          const objPath = `${cleanPhone}/${req.chat_id}/${req.message_id}_${req.kind}.${ext}`;
+          const upRes = await fetch(`${SUPABASE_URL}/storage/v1/object/media/${objPath}`, {
+            method: 'POST',
+            headers: {
+              apikey: SUPABASE_KEY,
+              Authorization: `Bearer ${SUPABASE_KEY}`,
+              'Content-Type': blob.type,
+              'x-upsert': 'true',
+            },
+            body: blob,
+          });
+          if (upRes.ok) {
+            const pubUrl = `${SUPABASE_URL}/storage/v1/object/public/media/${objPath}`;
+            await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ status: 'ready', storage_url: pubUrl }),
+            });
+            const col = req.kind === 'thumb' ? 'thumb_url' : 'file_url';
+            await sbFetch(`/rest/v1/media_items?id=eq.${encodeURIComponent(`${phone}:${req.chat_id}:${req.message_id}`)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ [col]: pubUrl }),
+            }).catch(() => {});
+          } else {
+            await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ status: 'error' }),
+            });
+          }
+        } catch {
           await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
             method: 'PATCH',
             headers: { Prefer: 'return=minimal' },
-            body: JSON.stringify({ status: 'ready' }),
-          });
-          continue;
-        }
-        const msgs = await state.client.getMessages(entity, { ids: [req.message_id] });
-        const msg = msgs?.[0];
-        const parsed = parseMessage(msg);
-        if (!parsed) continue;
-        const buf = await state.client.downloadMedia(msg, req.kind === 'thumb' ? { thumb: 1 } : {});
-        const blob = new Blob([buf], { type: req.kind === 'thumb' ? 'image/jpeg' : parsed.mime });
-        const cleanPhone = phone.replace(/\D/g, '');
-        const ext = req.kind === 'thumb' ? 'jpg' : parsed.name.split('.').pop() || 'bin';
-        const objPath = `${cleanPhone}/${req.chat_id}/${req.message_id}_${req.kind}.${ext}`;
-        const upRes = await fetch(`${SUPABASE_URL}/storage/v1/object/media/${objPath}`, {
-          method: 'POST',
-          headers: {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${SUPABASE_KEY}`,
-            'Content-Type': blob.type,
-            'x-upsert': 'true',
-          },
-          body: blob,
-        });
-        if (upRes.ok) {
-          const pubUrl = `${SUPABASE_URL}/storage/v1/object/public/media/${objPath}`;
-          await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
-            method: 'PATCH',
-            headers: { Prefer: 'return=minimal' },
-            body: JSON.stringify({ status: 'ready', storage_url: pubUrl }),
-          });
+            body: JSON.stringify({ status: 'error' }),
+          }).catch(() => {});
         }
       }
-    } catch {}
+    } catch {} finally {
+      isRelaying = false;
+    }
   }, 4000);
 }
 
@@ -416,23 +494,31 @@ function pumpThumbQueue() {
   }
 }
 
+async function downloadThumbBuffer(item) {
+  if (item.msg.media instanceof Api.MessageMediaPhoto && item.msg.media.photo) {
+    const sizes = (item.msg.media.photo.sizes || []).filter((s) => !(s instanceof Api.PhotoStrippedSize));
+    const picked = sizes.find((s) => s.type === 'm') || sizes.find((s) => s.type === 's') || sizes[0];
+    return picked
+      ? await state.client.downloadMedia(item.msg, { thumb: picked })
+      : await state.client.downloadMedia(item.msg);
+  }
+  if (item.msg.media instanceof Api.MessageMediaDocument && item.msg.media.document) {
+    const thumbs = (item.msg.media.document.thumbs || []).filter((s) => !(s instanceof Api.PhotoStrippedSize));
+    if (thumbs.length) {
+      return await state.client.downloadMedia(item.msg, { thumb: thumbs[0] });
+    }
+  }
+  return null;
+}
+
 async function loadThumb(item) {
   if (state.thumbUrls.has(item.key)) return;
   try {
-    let buf = null;
-    if (item.msg.media instanceof Api.MessageMediaPhoto && item.msg.media.photo) {
-      const sizes = (item.msg.media.photo.sizes || []).filter((s) => !(s instanceof Api.PhotoStrippedSize));
-      const picked = sizes.find((s) => s.type === 'm') || sizes.find((s) => s.type === 's') || sizes[0];
-      buf = picked
-        ? await state.client.downloadMedia(item.msg, { thumb: picked })
-        : await state.client.downloadMedia(item.msg);
-    } else if (item.msg.media instanceof Api.MessageMediaDocument && item.msg.media.document) {
-      const thumbs = (item.msg.media.document.thumbs || []).filter((s) => !(s instanceof Api.PhotoStrippedSize));
-      if (thumbs.length) {
-        buf = await state.client.downloadMedia(item.msg, { thumb: thumbs[0] });
-      }
-    }
+    const buf = await downloadThumbBuffer(item);
     if (buf && buf.length) {
+      if (state.me?.phone) {
+        uploadThumbToSupabase(state.me.phone, item, buf);
+      }
       const url = URL.createObjectURL(new Blob([buf], { type: 'image/jpeg' }));
       state.thumbUrls.set(item.key, url);
       const tile = document.querySelector(`[data-tile-key="${CSS.escape(item.key)}"]`);
