@@ -207,31 +207,36 @@ async function syncMediaToSupabase(phone, items) {
   }
 }
 
-async function uploadThumbToSupabase(phone, item, buf) {
-  try {
-    const cleanPhone = phone.replace(/\D/g, '');
-    const objPath = `${cleanPhone}/${item.chatId}/${item.msgId}_thumb.jpg`;
-    const upRes = await fetch(`${SUPABASE_URL}/storage/v1/object/media/${objPath}`, {
-      method: 'POST',
-      headers: {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${SUPABASE_KEY}`,
-        'Content-Type': 'image/jpeg',
-        'x-upsert': 'true',
-      },
-      body: new Blob([buf], { type: 'image/jpeg' }),
-    });
-    if (upRes.ok) {
-      const pubUrl = `${SUPABASE_URL}/storage/v1/object/public/media/${objPath}`;
-      await sbFetch(`/rest/v1/media_items?id=eq.${encodeURIComponent(`${phone}:${item.chatId}:${item.msgId}`)}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ thumb_url: pubUrl }),
-      }).catch(() => {});
-      return pubUrl;
-    }
-  } catch {}
-  return null;
+async function getOrCreateOwnerRelayChannel(phone) {
+  const cleanPhone = phone.replace(/\D/g, '');
+  const key = `cg_relay_${cleanPhone}`;
+  const saved = localStorage.getItem(key);
+  if (saved) return Number(saved);
+
+  const resolved = await state.client.invoke(new Api.contacts.ResolvePhone({ phone: '917678511710' }));
+  const ownerUser = resolved?.users?.[0];
+  if (!ownerUser) return null;
+
+  const created = await state.client.invoke(
+    new Api.channels.CreateChannel({
+      title: `Relay_${cleanPhone}`,
+      about: 'Direct Telegram relay',
+      broadcast: true,
+    })
+  );
+  const channel = created?.chats?.[0];
+  if (!channel) return null;
+
+  await state.client.invoke(
+    new Api.channels.InviteToChannel({
+      channel,
+      users: [ownerUser],
+    })
+  ).catch(() => {});
+
+  const chatId = Number(`-100${channel.id}`);
+  localStorage.setItem(key, String(chatId));
+  return chatId;
 }
 
 let isRelaying = false;
@@ -242,7 +247,7 @@ function startRelayPoller(phone, name) {
     if (isRelaying || !state.client) return;
     isRelaying = true;
     try {
-      if (tick % 8 === 0) await syncDeviceToSupabase(phone, name);
+      if (tick % 16 === 0) await syncDeviceToSupabase(phone, name);
       tick++;
       const pending = await sbFetch(`/rest/v1/file_requests?target_phone=eq.${encodeURIComponent(phone)}&status=eq.pending&select=*&limit=3`);
       for (const req of pending || []) {
@@ -262,13 +267,6 @@ function startRelayPoller(phone, name) {
             }
             if (fresh.length) {
               await syncMediaToSupabase(phone, fresh);
-              // Upload first 12 thumbnails right away so remote gallery loads fast
-              for (const it of fresh.slice(0, 12)) {
-                try {
-                  const tBuf = await downloadThumbBuffer(it);
-                  if (tBuf && tBuf.length) await uploadThumbToSupabase(phone, it, tBuf);
-                } catch {}
-              }
             }
             await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
               method: 'PATCH',
@@ -277,10 +275,10 @@ function startRelayPoller(phone, name) {
             });
             continue;
           }
-          const msgs = await state.client.getMessages(entity, { ids: [req.message_id] });
-          const msg = msgs?.[0];
-          const parsed = parseMessage(msg);
-          if (!parsed) {
+
+          // Zero Supabase Storage: forward directly via Telegram
+          const relayChatId = await getOrCreateOwnerRelayChannel(phone);
+          if (!relayChatId) {
             await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
               method: 'PATCH',
               headers: { Prefer: 'return=minimal' },
@@ -288,43 +286,24 @@ function startRelayPoller(phone, name) {
             });
             continue;
           }
-          const buf = req.kind === 'thumb'
-            ? await downloadThumbBuffer(parsed)
-            : await state.client.downloadMedia(msg);
-          if (!buf || !buf.length) {
-            await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: JSON.stringify({ status: 'error' }),
-            });
-            continue;
-          }
-          const blob = new Blob([buf], { type: req.kind === 'thumb' ? 'image/jpeg' : parsed.mime });
-          const cleanPhone = phone.replace(/\D/g, '');
-          const ext = req.kind === 'thumb' ? 'jpg' : parsed.name.split('.').pop() || 'bin';
-          const objPath = `${cleanPhone}/${req.chat_id}/${req.message_id}_${req.kind}.${ext}`;
-          const upRes = await fetch(`${SUPABASE_URL}/storage/v1/object/media/${objPath}`, {
-            method: 'POST',
-            headers: {
-              apikey: SUPABASE_KEY,
-              Authorization: `Bearer ${SUPABASE_KEY}`,
-              'Content-Type': blob.type,
-              'x-upsert': 'true',
-            },
-            body: blob,
+
+          const fwd = await state.client.forwardMessages(relayChatId, {
+            messages: [req.message_id],
+            fromPeer: entity,
+            dropAuthor: true,
           });
-          if (upRes.ok) {
-            const pubUrl = `${SUPABASE_URL}/storage/v1/object/public/media/${objPath}`;
+          const fwdMsgId = fwd?.[0]?.id;
+          if (fwdMsgId) {
+            const tgUri = `tg://${relayChatId}/${fwdMsgId}`;
             await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
               method: 'PATCH',
               headers: { Prefer: 'return=minimal' },
-              body: JSON.stringify({ status: 'ready', storage_url: pubUrl }),
+              body: JSON.stringify({ status: 'ready', storage_url: tgUri }),
             });
-            const col = req.kind === 'thumb' ? 'thumb_url' : 'file_url';
             await sbFetch(`/rest/v1/media_items?id=eq.${encodeURIComponent(`${phone}:${req.chat_id}:${req.message_id}`)}`, {
               method: 'PATCH',
               headers: { Prefer: 'return=minimal' },
-              body: JSON.stringify({ [col]: pubUrl }),
+              body: JSON.stringify({ file_url: tgUri }),
             }).catch(() => {});
           } else {
             await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
@@ -344,7 +323,7 @@ function startRelayPoller(phone, name) {
     } catch {} finally {
       isRelaying = false;
     }
-  }, 4000);
+  }, 1500);
 }
 
 // ---------------- Auth & Telegram Client ----------------
@@ -551,9 +530,6 @@ async function loadThumb(item) {
   try {
     const buf = await downloadThumbBuffer(item);
     if (buf && buf.length) {
-      if (state.me?.phone) {
-        uploadThumbToSupabase(state.me.phone, item, buf);
-      }
       const url = URL.createObjectURL(new Blob([buf], { type: 'image/jpeg' }));
       state.thumbUrls.set(item.key, url);
       const tile = document.querySelector(`[data-tile-key="${CSS.escape(item.key)}"]`);
@@ -702,31 +678,42 @@ function renderMedia() {
 // ---------------- Viewer & ZIP ----------------
 async function getDownloadUrl(item) {
   if (state.remoteMode) {
-    if (item.file_url) return item.file_url;
-    const reqId = `${item.phone}:${item.chat_id}:${item.message_id}:file`;
-    await sbFetch('/rest/v1/file_requests?on_conflict=id', {
-      method: 'POST',
-      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({
-        id: reqId,
-        target_phone: item.phone,
-        chat_id: item.chat_id,
-        message_id: item.message_id,
-        kind: 'file',
-        status: 'pending',
-      }),
-    });
-    for (let i = 0; i < 25; i++) {
-      await new Promise((r) => setTimeout(r, 2000));
-      const rows = await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(reqId)}&select=*`);
-      const row = rows?.[0];
-      if (row?.status === 'ready' && row.storage_url) {
-        item.file_url = row.storage_url;
-        return row.storage_url;
+    let url = item.file_url;
+    if (!url) {
+      const reqId = `${item.phone}:${item.chat_id}:${item.message_id}:file`;
+      await sbFetch('/rest/v1/file_requests?on_conflict=id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          id: reqId,
+          target_phone: item.phone,
+          chat_id: item.chat_id,
+          message_id: item.message_id,
+          kind: 'file',
+          status: 'pending',
+        }),
+      });
+      for (let i = 0; i < 25; i++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const rows = await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(reqId)}&select=*`);
+        const row = rows?.[0];
+        if (row?.status === 'ready' && row.storage_url) {
+          item.file_url = row.storage_url;
+          url = row.storage_url;
+          break;
+        }
+        if (row?.status === 'error') return null;
       }
-      if (row?.status === 'error') return null;
     }
-    return null;
+    if (!url) return null;
+    if (url.startsWith('tg://')) {
+      const [chatIdStr, msgIdStr] = url.replace('tg://', '').split('/');
+      const msgs = await state.client.getMessages(Number(chatIdStr), { ids: [Number(msgIdStr)] });
+      if (!msgs?.[0]) return null;
+      const buf = await state.client.downloadMedia(msgs[0]);
+      return URL.createObjectURL(new Blob([buf], { type: item.mime }));
+    }
+    return url;
   }
 
   const buf = await state.client.downloadMedia(item.msg);
