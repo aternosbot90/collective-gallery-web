@@ -1,5 +1,6 @@
 const { TelegramClient, Api } = require('telegram');
 const { StringSession } = require('telegram/sessions');
+const { CustomFile } = require('telegram/client/uploads');
 const JSZip = require('jszip');
 const icons = require('./icons');
 
@@ -439,7 +440,18 @@ async function loadChannels() {
   const list = [];
   for (const d of dialogs) {
     const id = Number(d.id?.valueOf?.() ?? d.id);
-    list.push({ id, title: d.title || 'Untitled', entity: d.inputEntity });
+    const e = d.entity;
+    let canUpload = false;
+    if (e instanceof Api.User) {
+      canUpload = true;
+    } else if (e instanceof Api.Channel) {
+      canUpload = e.broadcast
+        ? !!(e.creator || e.adminRights?.postMessages)
+        : !!(e.creator || e.adminRights || !e.defaultBannedRights?.sendMedia);
+    } else if (e instanceof Api.Chat) {
+      canUpload = !!(e.creator || e.adminRights || !e.defaultBannedRights?.sendMedia);
+    }
+    list.push({ id, title: d.title || 'Untitled', entity: d.inputEntity, canUpload });
   }
   list.sort((a, b) => {
     const fa = state.favChannels.has(a.id) ? 1 : 0;
@@ -461,6 +473,7 @@ async function selectChannel(ch) {
   state.hasMore = true;
   state.selectedIds.clear();
   el('channelTitle').textContent = ch.title;
+  el('uploadBtn').classList.toggle('hidden', !ch.canUpload);
   await loadMoreHistory();
 }
 
@@ -1020,6 +1033,7 @@ async function enterRemoteDevice(device) {
   state.remoteMode = true;
   state.remoteDevice = device;
   el('remoteBackBtn').classList.remove('hidden');
+  el('uploadBtn').classList.add('hidden');
   state.remoteChannels = await sbFetch(`/rest/v1/channels?phone=eq.${encodeURIComponent(device.phone)}&select=*&order=title.asc`);
   if (state.remoteChannels.length) await selectRemoteChannel(state.remoteChannels[0]);
 }
@@ -1062,8 +1076,33 @@ el('remoteBackBtn').onclick = () => {
   state.remoteMode = false;
   state.remoteDevice = null;
   el('remoteBackBtn').classList.add('hidden');
+  el('uploadBtn').classList.toggle('hidden', !state.activeChannel?.canUpload);
   el('channelTitle').textContent = state.activeChannel?.title || 'Select Channel';
   renderMedia();
+};
+
+el('uploadBtn').onclick = () => el('fileUploadInput').click();
+el('fileUploadInput').onchange = async (ev) => {
+  const files = [...(ev.target.files || [])];
+  ev.target.value = '';
+  if (!files.length || !state.activeChannel?.canUpload) return;
+
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    setBanner(`Uploading ${i + 1}/${files.length}: ${f.name}...`, true);
+    try {
+      const buf = Buffer.from(await f.arrayBuffer());
+      const ext = (f.name.split('.').pop() || '').toLowerCase();
+      const isMedia = /^(jpe?g|png|webp|mp4|mov|m4v)$/.test(ext);
+      await state.client.sendFile(state.activeChannel.entity, {
+        file: new CustomFile(f.name, f.size, '', buf),
+        forceDocument: !isMedia,
+      });
+    } catch (err) {
+      alert(`Failed to upload ${f.name}: ${err.message}`);
+    }
+  }
+  await selectChannel(state.activeChannel);
 };
 
 el('addAccountBtn').onclick = () => {
@@ -1140,6 +1179,7 @@ el('remoteBackBtn').innerHTML = icons.back;
 el('searchToggleBtn').innerHTML = icons.search;
 el('viewToggleBtn').innerHTML = icons.list;
 el('zipTabBtn').innerHTML = icons.zip(22);
+el('uploadBtn').innerHTML = icons.upload;
 el('refreshBtn').innerHTML = icons.refresh;
 el('accountBtn').innerHTML = icons.account;
 el('cancelSelectBtn').innerHTML = icons.close;
