@@ -861,6 +861,49 @@ function wireTelegramVideoPlayer(video) {
   };
 }
 
+function openForwardPicker(targets) {
+  if (!targets.length || state.remoteMode || !state.activeChannel) return;
+  el('forwardModalTitle').textContent = `Forward ${targets.length} item(s) to...`;
+  const listEl = el('forwardList');
+  const renderDest = (q = '') => {
+    listEl.innerHTML = '';
+    state.channels
+      .filter((c) => c.canUpload && c.id !== state.activeChannel.id && (!q || c.title.toLowerCase().includes(q.toLowerCase())))
+      .forEach((dest) => {
+        const div = document.createElement('div');
+        div.className = 'modal-item';
+        div.textContent = dest.title;
+        div.onclick = async () => {
+          el('forwardModal').classList.add('hidden');
+          if (!confirm(`Add ${targets.length} item(s) from "${state.activeChannel.title}" to "${dest.title}"?`)) return;
+          setBanner(`Forwarding ${targets.length} item(s) to ${dest.title}...`, true);
+          try {
+            const ids = targets.map((t) => t.msgId);
+            for (let i = 0; i < ids.length; i += 50) {
+              await state.client.forwardMessages(dest.entity, {
+                messages: ids.slice(i, i + 50),
+                fromPeer: state.activeChannel.entity,
+                dropAuthor: true,
+              });
+            }
+            state.selectedIds.clear();
+            setBanner(null);
+            renderMedia();
+            alert(`Added ${targets.length} item(s) to "${dest.title}"!`);
+          } catch (err) {
+            setBanner(null);
+            alert(`Forward failed: ${err.message}`);
+          }
+        };
+        listEl.appendChild(div);
+      });
+  };
+  el('forwardSearchInput').value = '';
+  el('forwardSearchInput').oninput = (e) => renderDest(e.target.value);
+  renderDest();
+  el('forwardModal').classList.remove('hidden');
+}
+
 async function deleteItems(targets) {
   if (!targets.length || state.remoteMode || !state.activeChannel) return;
   if (!confirm(`Delete ${targets.length} item(s) from Telegram?`)) return;
@@ -961,6 +1004,14 @@ el('selectAllBtn').onclick = () => {
 el('zipSelectedBtn').onclick = () => {
   const keyOf = (x) => (state.remoteMode ? x.id : x.key);
   exportZip(getFilteredItems().filter((x) => state.selectedIds.has(keyOf(x))));
+};
+el('forwardSelectedBtn').onclick = () => {
+  const keyOf = (x) => (state.remoteMode ? x.id : x.key);
+  openForwardPicker(getFilteredItems().filter((x) => state.selectedIds.has(keyOf(x))));
+};
+el('viewerForwardBtn').onclick = () => {
+  const item = getFilteredItems()[state.viewerIdx];
+  if (item) openForwardPicker([item]);
 };
 el('deleteSelectedBtn').onclick = () => {
   const keyOf = (x) => (state.remoteMode ? x.id : x.key);
@@ -1203,10 +1254,12 @@ el('accountBtn').innerHTML = icons.account;
 el('cancelSelectBtn').innerHTML = icons.close;
 el('selectAllBtn').innerHTML = icons.selectAll;
 el('zipSelectedBtn').innerHTML = `${icons.zip(18)} ZIP`;
+el('forwardSelectedBtn').innerHTML = icons.forward;
 el('deleteSelectedBtn').innerHTML = icons.trash;
 el('viewerBackBtn').innerHTML = icons.back;
 el('viewerSlideshowBtn').innerHTML = icons.slideshow;
 el('viewerDownloadBtn').innerHTML = icons.download;
+el('viewerForwardBtn').innerHTML = icons.forward;
 el('viewerDeleteBtn').innerHTML = icons.trash;
 el('prevMediaBtn').innerHTML = icons.prev;
 el('nextMediaBtn').innerHTML = icons.next;

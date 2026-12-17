@@ -68,6 +68,7 @@
         <span id="selectCountLabel" style="font-weight:700;flex:1;font-size:16px">0 selected</span>
         <button id="selectAllBtn" class="icon-btn" title="Select All"></button>
         <button id="zipSelectedBtn" class="pill-btn"></button>
+        <button id="forwardSelectedBtn" class="icon-btn" title="Forward to Group"></button>
         <button id="deleteSelectedBtn" class="icon-btn" title="Delete Selected" style="color:#f2b8b5"></button>
       </div>
 
@@ -126,6 +127,18 @@
     </div>
   </div>
 
+  <!-- Forward to Group Modal -->
+  <div id="forwardModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="forwardModalTitle">Forward to Group</h3>
+        <button class="close-btn" data-close="forwardModal"></button>
+      </div>
+      <input id="forwardSearchInput" class="modal-search" type="search" placeholder="Search destination group/channel..." />
+      <div id="forwardList" class="modal-list"></div>
+    </div>
+  </div>
+
   <!-- Fullscreen Media Viewer -->
   <div id="viewerModal" class="viewer hidden">
     <div id="viewerTop" class="viewer-top">
@@ -137,6 +150,7 @@
       <button id="viewerSlideshowBtn" class="icon-btn" title="Slideshow"></button>
       <button id="viewerFavBtn" class="icon-btn" title="Favorite"></button>
       <a id="viewerDownloadBtn" class="icon-btn" download title="Download"></a>
+      <button id="viewerForwardBtn" class="icon-btn" title="Forward to Group"></button>
       <button id="viewerDeleteBtn" class="icon-btn" title="Delete" style="color:#f2b8b5"></button>
     </div>
 
