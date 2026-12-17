@@ -776,6 +776,8 @@ async function openViewer(idx) {
     el('viewerBody').innerHTML = `<video id="activeVideo" src="${url}" autoplay playsinline></video>`;
     el('videoControls').classList.remove('hidden');
     wireTelegramVideoPlayer(el('activeVideo'));
+  } else if (item.name.toLowerCase().endsWith('.zip')) {
+    await renderWebZipBrowser(url, item.name);
   } else {
     el('viewerBody').innerHTML = `
       <div style="text-align:center;padding:24px">
@@ -785,6 +787,77 @@ async function openViewer(idx) {
         <a href="${url}" download="${escapeHtml(item.name)}" class="pill-btn" style="text-decoration:none">${icons.download} Save to Downloads</a>
       </div>
     `;
+  }
+}
+
+async function renderWebZipBrowser(zipUrl, zipName) {
+  el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Opening ZIP archive...</div></div>';
+  try {
+    const resp = await fetch(zipUrl);
+    const buf = await resp.arrayBuffer();
+    const zip = await JSZip.loadAsync(buf);
+    const entries = Object.values(zip.files).filter((f) => !f.dir);
+
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'width:100%;height:100%;overflow-y:auto;padding:74px 12px 24px;background:var(--surface)';
+
+    const search = document.createElement('input');
+    search.className = 'modal-search';
+    search.placeholder = `Search inside ${zipName} (${entries.length} files)...`;
+    search.style.marginBottom = '10px';
+    wrap.appendChild(search);
+
+    const listEl = document.createElement('div');
+    listEl.className = 'list-view';
+    wrap.appendChild(listEl);
+
+    const renderList = (q = '') => {
+      listEl.innerHTML = '';
+      entries
+        .filter((f) => !q || f.name.toLowerCase().includes(q.toLowerCase()))
+        .forEach((f) => {
+          const shortName = f.name.split('/').pop();
+          const ext = (shortName.split('.').pop() || '').toLowerCase();
+          const cat = /^(jpe?g|png|gif|webp|bmp)$/.test(ext)
+            ? 'photos'
+            : /^(mp4|mkv|avi|mov|webm|m4v)$/.test(ext)
+              ? 'videos'
+              : 'files';
+          const row = document.createElement('div');
+          row.className = 'list-tile';
+          row.innerHTML = `
+            <div class="list-thumb">${iconFor(cat, 24)}</div>
+            <div class="list-info">
+              <div class="list-title">${escapeHtml(shortName)}</div>
+              <div class="list-sub">${escapeHtml(f.name)}</div>
+            </div>
+          `;
+          row.onclick = async () => {
+            const blob = await f.async('blob');
+            const entryUrl = URL.createObjectURL(blob);
+            if (cat === 'photos') {
+              el('viewerBody').innerHTML = `<img src="${entryUrl}" alt="${escapeHtml(shortName)}" />`;
+            } else if (cat === 'videos') {
+              el('viewerBody').innerHTML = `<video id="activeVideo" src="${entryUrl}" autoplay playsinline></video>`;
+              el('videoControls').classList.remove('hidden');
+              wireTelegramVideoPlayer(el('activeVideo'));
+            } else {
+              const a = document.createElement('a');
+              a.href = entryUrl;
+              a.download = shortName;
+              a.click();
+            }
+          };
+          listEl.appendChild(row);
+        });
+    };
+
+    search.oninput = (e) => renderList(e.target.value);
+    renderList();
+    el('viewerBody').innerHTML = '';
+    el('viewerBody').appendChild(wrap);
+  } catch (err) {
+    el('viewerBody').innerHTML = `<div style="color:#f2b8b5;padding:24px">Could not open ZIP: ${escapeHtml(err.message)}</div>`;
   }
 }
 
