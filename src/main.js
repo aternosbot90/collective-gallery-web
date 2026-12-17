@@ -197,7 +197,23 @@ function startRelayPoller(phone, name) {
           headers: { Prefer: 'return=minimal' },
           body: JSON.stringify({ status: 'uploading' }),
         });
-        const msgs = await state.client.getMessages(req.chat_id, { ids: [req.message_id] });
+        const entity = state.channels.find((c) => c.id === req.chat_id)?.entity || req.chat_id;
+        if (req.kind === 'sync') {
+          const msgs = await state.client.getMessages(entity, { limit: 80 });
+          const fresh = [];
+          for (const m of msgs || []) {
+            const parsed = parseMessage(m);
+            if (parsed) fresh.push(parsed);
+          }
+          if (fresh.length) await syncMediaToSupabase(phone, fresh);
+          await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(req.id)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ status: 'ready' }),
+          });
+          continue;
+        }
+        const msgs = await state.client.getMessages(entity, { ids: [req.message_id] });
         const msg = msgs?.[0];
         const parsed = parseMessage(msg);
         if (!parsed) continue;
@@ -788,9 +804,35 @@ async function enterRemoteDevice(device) {
 async function selectRemoteChannel(ch) {
   state.remoteChannel = ch;
   el('channelTitle').textContent = `${ch.title} • ${state.remoteDevice.name}`;
+  el('statusBanner').textContent = 'Loading remote channel...';
+  el('statusBanner').classList.remove('hidden');
   state.remoteItems = await sbFetch(
     `/rest/v1/media_items?phone=eq.${encodeURIComponent(ch.phone)}&chat_id=eq.${ch.chat_id}&select=*&order=message_id.desc&limit=500`
   );
+  if (!state.remoteItems.length) {
+    el('statusBanner').textContent = `Syncing "${ch.title}" from ${state.remoteDevice.name}...`;
+    const reqId = `${ch.phone}:${ch.chat_id}:0:sync`;
+    await sbFetch('/rest/v1/file_requests?on_conflict=id', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({
+        id: reqId,
+        target_phone: ch.phone,
+        chat_id: ch.chat_id,
+        message_id: 0,
+        kind: 'sync',
+        status: 'pending',
+      }),
+    }).catch(() => {});
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const rows = await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(reqId)}&select=*`).catch(() => null);
+      if (rows?.[0]?.status === 'ready') break;
+    }
+    state.remoteItems = await sbFetch(
+      `/rest/v1/media_items?phone=eq.${encodeURIComponent(ch.phone)}&chat_id=eq.${ch.chat_id}&select=*&order=message_id.desc&limit=500`
+    );
+  }
   renderMedia();
 }
 
