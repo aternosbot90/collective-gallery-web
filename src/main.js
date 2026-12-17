@@ -874,6 +874,29 @@ function wireTelegramVideoPlayer(video) {
   };
 }
 
+async function deleteItems(targets) {
+  if (!targets.length || state.remoteMode || !state.activeChannel) return;
+  if (!confirm(`Delete ${targets.length} item(s) from Telegram?`)) return;
+  const ids = targets.map((t) => t.msgId);
+  try {
+    await state.client.deleteMessages(state.activeChannel.entity, ids, { revoke: true });
+    const idSet = new Set(ids);
+    state.items = state.items.filter((x) => !idSet.has(x.msgId));
+    state.selectedIds.clear();
+    if (state.me?.phone) {
+      for (const msgId of ids) {
+        sbFetch(`/rest/v1/media_items?id=eq.${encodeURIComponent(`${state.me.phone}:${state.activeChannel.id}:${msgId}`)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
+    }
+    if (state.viewerIdx >= 0) el('viewerBackBtn').click();
+    renderMedia();
+  } catch (err) {
+    alert(`Delete failed: ${err.message}`);
+  }
+}
+
 async function exportZip(targets) {
   if (!targets.length) return;
   const zip = new JSZip();
@@ -951,6 +974,14 @@ el('selectAllBtn').onclick = () => {
 el('zipSelectedBtn').onclick = () => {
   const keyOf = (x) => (state.remoteMode ? x.id : x.key);
   exportZip(getFilteredItems().filter((x) => state.selectedIds.has(keyOf(x))));
+};
+el('deleteSelectedBtn').onclick = () => {
+  const keyOf = (x) => (state.remoteMode ? x.id : x.key);
+  deleteItems(getFilteredItems().filter((x) => state.selectedIds.has(keyOf(x))));
+};
+el('viewerDeleteBtn').onclick = () => {
+  const item = getFilteredItems()[state.viewerIdx];
+  if (item) deleteItems([item]);
 };
 el('zipTabBtn').onclick = () => exportZip(getFilteredItems());
 
@@ -1185,9 +1216,11 @@ el('accountBtn').innerHTML = icons.account;
 el('cancelSelectBtn').innerHTML = icons.close;
 el('selectAllBtn').innerHTML = icons.selectAll;
 el('zipSelectedBtn').innerHTML = `${icons.zip(18)} ZIP`;
+el('deleteSelectedBtn').innerHTML = icons.trash;
 el('viewerBackBtn').innerHTML = icons.back;
 el('viewerSlideshowBtn').innerHTML = icons.slideshow;
 el('viewerDownloadBtn').innerHTML = icons.download;
+el('viewerDeleteBtn').innerHTML = icons.trash;
 el('prevMediaBtn').innerHTML = icons.prev;
 el('nextMediaBtn').innerHTML = icons.next;
 el('videoFullscreenBtn').innerHTML = icons.fullscreen;
