@@ -90,6 +90,9 @@
       <div id="statusBanner" class="status-banner hidden">
         <div class="spinner"></div>
         <span id="statusText">Loading...</span>
+        <div id="statusProgressWrap" class="progress-wrap hidden">
+          <div id="statusProgressBar" class="progress-bar"></div>
+        </div>
       </div>
       <div id="mediaContainer" class="grid-view"></div>
       <div id="loadMoreWrap" style="text-align:center;padding:14px">
@@ -164,6 +167,7 @@
       <button id="prevMediaBtn" class="nav-arrow left" title="Previous"></button>
       <div id="viewerBody" class="viewer-body"></div>
       <button id="nextMediaBtn" class="nav-arrow right" title="Next"></button>
+      <button id="centerPlayBtn" class="center-play-btn hidden" title="Play/Pause"></button>
       <div id="viewerHud" class="viewer-hud hidden"></div>
     </div>
 
@@ -174,6 +178,7 @@
         <span id="videoTimeLabel" class="video-time">0:00 / 0:00</span>
         <div style="flex:1"></div>
         <button id="videoSpeedBtn" class="speed-pill">1x</button>
+        <button id="videoRotateBtn" class="icon-btn" title="Rotate"></button>
         <button id="videoFullscreenBtn" class="icon-btn" title="Fullscreen"></button>
       </div>
     </div>

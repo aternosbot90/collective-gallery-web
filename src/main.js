@@ -81,15 +81,38 @@ function formatDuration(sec) {
     : `${m}:${String(r).padStart(2, '0')}`;
 }
 
-function setBanner(msg, loading = true) {
+function setBanner(msg, loading = true, pct = null) {
   const banner = el('statusBanner');
   if (!msg) {
     banner.classList.add('hidden');
+    el('statusProgressWrap').classList.add('hidden');
     return;
   }
   banner.querySelector('.spinner').classList.toggle('hidden', !loading);
   el('statusText').textContent = msg;
+  if (pct !== null && !isNaN(pct)) {
+    el('statusProgressWrap').classList.remove('hidden');
+    el('statusProgressBar').style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  } else {
+    el('statusProgressWrap').classList.add('hidden');
+  }
   banner.classList.remove('hidden');
+}
+
+function isDeviceOnline(device) {
+  try {
+    return Date.now() - new Date(device.last_seen).getTime() < 45_000;
+  } catch {
+    return false;
+  }
+}
+
+function resolveVideoMime(item) {
+  const m = String(item.mime || '').toLowerCase();
+  if (m.startsWith('video/') && m !== 'video/quicktime') return m;
+  const ext = (item.name.split('.').pop() || '').toLowerCase();
+  if (ext === 'webm') return 'video/webm';
+  return 'video/mp4';
 }
 
 function classify(name, mime, media) {
@@ -710,7 +733,26 @@ function renderMedia() {
 }
 
 // ---------------- Viewer & ZIP ----------------
-async function getDownloadUrl(item) {
+let activeDownloadToken = null;
+
+async function downloadMediaWithProgress(msg, totalSize, mime, onProgress, cancelToken) {
+  const chunks = [];
+  let loaded = 0;
+  for await (const chunk of state.client.iterDownload({
+    file: msg.media,
+    requestSize: 512 * 1024,
+  })) {
+    if (cancelToken?.cancelled) return null;
+    chunks.push(chunk);
+    loaded += chunk.length;
+    if (onProgress) onProgress(loaded, totalSize || loaded);
+  }
+  if (cancelToken?.cancelled) return null;
+  return new Blob(chunks, { type: mime || 'application/octet-stream' });
+}
+
+async function getDownloadUrl(item, onProgress, cancelToken) {
+  const effectiveMime = item.category === 'videos' ? resolveVideoMime(item) : item.mime;
   if (state.remoteMode) {
     let url = item.file_url;
     if (!url) {
@@ -728,7 +770,9 @@ async function getDownloadUrl(item) {
         }),
       });
       for (let i = 0; i < 25; i++) {
+        if (cancelToken?.cancelled) return null;
         await new Promise((r) => setTimeout(r, 1500));
+        if (cancelToken?.cancelled) return null;
         const rows = await sbFetch(`/rest/v1/file_requests?id=eq.${encodeURIComponent(reqId)}&select=*`);
         const row = rows?.[0];
         if (row?.status === 'ready' && row.storage_url) {
@@ -739,24 +783,28 @@ async function getDownloadUrl(item) {
         if (row?.status === 'error') return null;
       }
     }
-    if (!url) return null;
+    if (!url || cancelToken?.cancelled) return null;
     if (url.startsWith('tg://')) {
       const [chatIdStr, msgIdStr] = url.replace('tg://', '').split('/');
       const msgs = await state.client.getMessages(Number(chatIdStr), { ids: [Number(msgIdStr)] });
-      if (!msgs?.[0]) return null;
-      const buf = await state.client.downloadMedia(msgs[0]);
-      return URL.createObjectURL(new Blob([buf], { type: item.mime }));
+      if (!msgs?.[0] || cancelToken?.cancelled) return null;
+      const blob = await downloadMediaWithProgress(msgs[0], item.size, effectiveMime, onProgress, cancelToken);
+      return blob ? URL.createObjectURL(blob) : null;
     }
     return url;
   }
 
-  const buf = await state.client.downloadMedia(item.msg);
-  return URL.createObjectURL(new Blob([buf], { type: item.mime }));
+  const blob = await downloadMediaWithProgress(item.msg, item.size, effectiveMime, onProgress, cancelToken);
+  return blob ? URL.createObjectURL(blob) : null;
 }
 
 async function openViewer(idx) {
   const filtered = getFilteredItems();
   if (idx < 0 || idx >= filtered.length) return;
+  if (activeDownloadToken) activeDownloadToken.cancelled = true;
+  const myToken = { cancelled: false };
+  activeDownloadToken = myToken;
+
   state.viewerIdx = idx;
   const item = filtered[idx];
   const k = state.remoteMode ? item.id : item.key;
@@ -768,25 +816,40 @@ async function openViewer(idx) {
     ? `<span style="color:var(--gold)">${icons.star(22)}</span>`
     : icons.starOutline(22);
   el('videoControls').classList.add('hidden');
+  el('centerPlayBtn').classList.add('hidden');
   el('viewerTop').style.opacity = '1';
+  el('viewerTop').style.pointerEvents = 'auto';
   el('viewerBody').innerHTML = `
-    <div style="text-align:center">
-      <div class="spinner" style="margin:0 auto 14px"></div>
-      <div style="color:#ccc;font-size:13px;margin-bottom:14px">Downloading...</div>
-      <button id="stopViewerDownloadBtn" class="danger-btn" style="width:auto;padding:8px 18px">Stop Downloading</button>
+    <div style="text-align:center;width:280px;max-width:85vw">
+      <div class="spinner" style="margin:0 auto 12px"></div>
+      <div id="viewerDlText" style="color:#ccc;font-size:13px;margin-bottom:8px">Downloading 0% (${formatBytes(item.size)})</div>
+      <div class="progress-wrap"><div id="viewerDlBar" class="progress-bar"></div></div>
+      <button id="stopViewerDownloadBtn" class="danger-btn" style="width:auto;padding:8px 18px;margin-top:12px">Stop Downloading</button>
     </div>
   `;
   el('stopViewerDownloadBtn').onclick = () => {
+    myToken.cancelled = true;
     state.viewerIdx = -1;
     el('viewerBody').innerHTML = '';
     el('viewerModal').classList.add('hidden');
   };
 
-  const url = await getDownloadUrl(item);
-  if (state.viewerIdx !== idx) return;
+  const url = await getDownloadUrl(
+    item,
+    (loaded, total) => {
+      if (myToken.cancelled || state.viewerIdx !== idx) return;
+      const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+      const bar = document.getElementById('viewerDlBar');
+      const txt = document.getElementById('viewerDlText');
+      if (bar) bar.style.width = `${pct}%`;
+      if (txt) txt.textContent = `Downloading ${pct}% (${formatBytes(loaded)} / ${formatBytes(total)})`;
+    },
+    myToken
+  );
+  if (myToken.cancelled || state.viewerIdx !== idx) return;
 
   if (!url) {
-    el('viewerBody').innerHTML = '<div style="color:#f2b8b5">Could not load media (remote device offline).</div>';
+    el('viewerBody').innerHTML = '<div style="color:#f2b8b5;padding:24px;text-align:center">Could not load media (remote device offline or cancelled).</div>';
     return;
   }
 
@@ -801,9 +864,20 @@ async function openViewer(idx) {
       el('zoomImg').style.transform = zoomed ? 'scale(2.2)' : 'scale(1)';
     };
   } else if (item.category === 'videos') {
-    el('viewerBody').innerHTML = `<video id="activeVideo" src="${url}" autoplay playsinline></video>`;
+    el('viewerBody').innerHTML = `<video id="activeVideo" src="${url}" autoplay playsinline preload="auto"></video>`;
+    const vid = el('activeVideo');
+    vid.onerror = () => {
+      el('videoControls').classList.add('hidden');
+      el('centerPlayBtn').classList.add('hidden');
+      el('viewerBody').innerHTML = `
+        <div style="text-align:center;padding:24px">
+          <div style="color:#f2b8b5;margin-bottom:14px">Browser cannot decode this video format (${escapeHtml(item.name)}).</div>
+          <a href="${url}" download="${escapeHtml(item.name)}" class="pill-btn" style="text-decoration:none">${icons.download} Download Video</a>
+        </div>
+      `;
+    };
     el('videoControls').classList.remove('hidden');
-    wireTelegramVideoPlayer(el('activeVideo'));
+    wireTelegramVideoPlayer(vid);
   } else if (item.name.toLowerCase().endsWith('.zip')) {
     await renderWebZipBrowser(url, item.name);
   } else {
@@ -903,13 +977,20 @@ function wireTelegramVideoPlayer(video) {
   let speedIdx = 1;
   let overlayVisible = true;
   let hideTimer;
+  let rotationDeg = 0;
+
+  const centerBtn = el('centerPlayBtn');
+  centerBtn.classList.remove('hidden');
+  centerBtn.onclick = () => (video.paused ? video.play().catch(() => {}) : video.pause());
 
   const setOverlay = (show) => {
     overlayVisible = show;
     el('viewerTop').style.opacity = show ? '1' : '0';
     el('videoControls').style.opacity = show ? '1' : '0';
+    centerBtn.style.opacity = show ? '1' : '0';
     el('viewerTop').style.pointerEvents = show ? 'auto' : 'none';
     el('videoControls').style.pointerEvents = show ? 'auto' : 'none';
+    centerBtn.style.pointerEvents = show ? 'auto' : 'none';
     clearTimeout(hideTimer);
     if (show && !video.paused) {
       hideTimer = setTimeout(() => setOverlay(false), 3500);
@@ -917,7 +998,9 @@ function wireTelegramVideoPlayer(video) {
   };
 
   const syncUi = () => {
-    el('videoPlayPauseBtn').innerHTML = video.paused ? icons.play(22) : icons.pause(22);
+    const icon = video.paused ? icons.play(22) : icons.pause(22);
+    el('videoPlayPauseBtn').innerHTML = icon;
+    centerBtn.innerHTML = video.paused ? icons.play(32) : icons.pause(32);
     const dur = video.duration || 0;
     const cur = video.currentTime || 0;
     el('videoTimeLabel').textContent = `${formatDuration(cur)} / ${formatDuration(dur)}`;
@@ -930,7 +1013,7 @@ function wireTelegramVideoPlayer(video) {
   video.onloadedmetadata = syncUi;
   syncUi();
 
-  el('videoPlayPauseBtn').onclick = () => (video.paused ? video.play() : video.pause());
+  el('videoPlayPauseBtn').onclick = () => (video.paused ? video.play().catch(() => {}) : video.pause());
   el('videoSeekbar').oninput = (e) => {
     if (video.duration > 0) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
   };
@@ -939,6 +1022,10 @@ function wireTelegramVideoPlayer(video) {
     speedIdx = (speedIdx + 1) % speeds.length;
     video.playbackRate = speeds[speedIdx];
     el('videoSpeedBtn').textContent = `${speeds[speedIdx]}x`;
+  };
+  el('videoRotateBtn').onclick = () => {
+    rotationDeg = (rotationDeg + 90) % 360;
+    video.style.transform = `rotate(${rotationDeg}deg)`;
   };
   el('videoFullscreenBtn').onclick = () => {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -1045,12 +1132,12 @@ async function deleteItems(targets) {
   }
 }
 
-let zipAbortFlag = false;
+let zipAbortToken = null;
 async function exportZip(targets) {
   if (!targets.length) return;
-  zipAbortFlag = false;
+  zipAbortToken = { cancelled: false };
   const zip = new JSZip();
-  setBanner(`Packing ${targets.length} files into ZIP...`, true);
+  setBanner(`Packing ${targets.length} files into ZIP...`, true, 0);
   let stopBtn = document.getElementById('stopZipBtn');
   if (!stopBtn) {
     stopBtn = document.createElement('button');
@@ -1058,47 +1145,53 @@ async function exportZip(targets) {
     stopBtn.className = 'danger-btn';
     stopBtn.style.cssText = 'width:auto;padding:6px 14px;margin-top:6px';
     stopBtn.textContent = 'Stop Downloading';
-    stopBtn.onclick = () => { zipAbortFlag = true; };
+    stopBtn.onclick = () => { if (zipAbortToken) zipAbortToken.cancelled = true; };
     el('statusBanner').appendChild(stopBtn);
   }
   stopBtn.classList.remove('hidden');
 
   for (let i = 0; i < targets.length; i++) {
-    if (zipAbortFlag) {
+    if (zipAbortToken.cancelled) {
       stopBtn.classList.add('hidden');
       setBanner(null);
       renderMedia();
       return;
     }
     const it = targets[i];
-    el('statusText').textContent = `Packing ${i + 1}/${targets.length}: ${it.name}`;
+    const basePct = (i / targets.length) * 100;
+    setBanner(`Packing ${i + 1}/${targets.length}: ${it.name}`, true, basePct);
     try {
-      if (state.remoteMode) {
-        const url = await getDownloadUrl(it);
-        if (url && !zipAbortFlag) {
-          const blob = await (await fetch(url)).blob();
-          zip.file(it.name, blob);
-        }
-      } else {
-        const buf = await state.client.downloadMedia(it.msg);
-        if (!zipAbortFlag) zip.file(it.name, buf);
+      const url = await getDownloadUrl(
+        it,
+        (loaded, total) => {
+          const itemFrac = total > 0 ? loaded / total : 0;
+          const overall = ((i + itemFrac) / targets.length) * 100;
+          setBanner(`Packing ${i + 1}/${targets.length}: ${it.name} (${Math.round(itemFrac * 100)}%)`, true, overall);
+        },
+        zipAbortToken
+      );
+      if (url && !zipAbortToken.cancelled) {
+        const blob = await (await fetch(url)).blob();
+        zip.file(it.name, blob);
       }
     } catch {}
   }
 
   stopBtn.classList.add('hidden');
-  if (zipAbortFlag) {
+  if (zipAbortToken.cancelled) {
     setBanner(null);
     renderMedia();
     return;
   }
 
+  setBanner('Finalizing ZIP...', true, 98);
   const outBlob = await zip.generateAsync({ type: 'blob' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(outBlob);
   a.download = `${state.activeChannel?.title || 'Collective'}_${state.category}.zip`;
   a.click();
   state.selectedIds.clear();
+  setBanner(null);
   renderMedia();
 }
 
@@ -1184,7 +1277,26 @@ el('channelBtn').onclick = () => {
       .forEach((c) => {
         const div = document.createElement('div');
         div.className = 'modal-item';
-        div.textContent = c.title;
+        const isFav = !state.remoteMode && state.favChannels.has(c.id);
+        div.innerHTML = `
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(c.title)}</span>
+          ${!state.remoteMode ? `<button class="icon-btn ch-fav-btn" style="width:32px;height:32px;color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(18) : icons.starOutline(18)}</button>` : ''}
+        `;
+        const favBtn = div.querySelector('.ch-fav-btn');
+        if (favBtn) {
+          favBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            if (state.favChannels.has(c.id)) state.favChannels.delete(c.id);
+            else state.favChannels.add(c.id);
+            localStorage.setItem('cg_fav_channels', JSON.stringify([...state.favChannels]));
+            state.channels.sort((a, b) => {
+              const fa = state.favChannels.has(a.id) ? 1 : 0;
+              const fb = state.favChannels.has(b.id) ? 1 : 0;
+              return fa !== fb ? fb - fa : a.title.localeCompare(b.title);
+            });
+            renderList(el('channelSearchInput').value);
+          };
+        }
         div.onclick = async () => {
           el('channelModal').classList.add('hidden');
           if (state.remoteMode) await selectRemoteChannel(c);
@@ -1228,9 +1340,10 @@ el('accountBtn').onclick = async () => {
     const devs = await sbFetch('/rest/v1/devices?select=*&order=last_seen.desc');
     remoteList.innerHTML = '';
     (devs || []).filter((d) => d.phone !== state.me?.phone).forEach((d) => {
+      const online = isDeviceOnline(d);
       const div = document.createElement('div');
       div.className = 'modal-item';
-      div.innerHTML = `<div style="display:flex;align-items:center;gap:10px"><span style="color:#64B5F6">${icons.phone}</span><div><strong>${escapeHtml(d.name)}</strong><div style="font-size:12px;color:var(--muted)">${escapeHtml(d.phone)}</div></div></div><span>${icons.next}</span>`;
+      div.innerHTML = `<div style="display:flex;align-items:center;gap:10px"><span style="color:${online ? '#81C784' : 'var(--muted)'}">${icons.phone}</span><div><strong>${escapeHtml(d.name)}</strong><div style="font-size:12px;color:${online ? '#81C784' : 'var(--muted)'}">${escapeHtml(d.phone)} • ${online ? 'Online' : 'Offline'}</div></div></div><span>${icons.next}</span>`;
       div.onclick = async () => {
         el('accountModal').classList.add('hidden');
         await enterRemoteDevice(d);
@@ -1253,12 +1366,13 @@ async function enterRemoteDevice(device) {
 
 async function selectRemoteChannel(ch) {
   state.remoteChannel = ch;
+  const online = isDeviceOnline(state.remoteDevice);
   el('channelTitle').textContent = `${ch.title} • ${state.remoteDevice.name}`;
   setBanner('Loading remote channel...', true);
   state.remoteItems = await sbFetch(
     `/rest/v1/media_items?phone=eq.${encodeURIComponent(ch.phone)}&chat_id=eq.${ch.chat_id}&select=*&order=message_id.desc&limit=500`
   );
-  if (!state.remoteItems.length) {
+  if (!state.remoteItems.length && online) {
     setBanner(`Syncing "${ch.title}" from ${state.remoteDevice.name}...`, true);
     const reqId = `${ch.phone}:${ch.chat_id}:0:sync`;
     await sbFetch('/rest/v1/file_requests?on_conflict=id', {
@@ -1364,8 +1478,10 @@ document.querySelectorAll('.close-btn').forEach((b) => {
 });
 
 el('viewerBackBtn').onclick = () => {
+  if (activeDownloadToken) activeDownloadToken.cancelled = true;
   if (state.slideshowTimer) { clearInterval(state.slideshowTimer); state.slideshowTimer = null; }
   state.viewerIdx = -1;
+  el('centerPlayBtn').classList.add('hidden');
   el('viewerBody').innerHTML = '';
   el('viewerModal').classList.add('hidden');
 };
@@ -1429,6 +1545,7 @@ el('chatAttachBtn').innerHTML = icons.upload;
 el('chatSendBtn').innerHTML = icons.forward;
 el('prevMediaBtn').innerHTML = icons.prev;
 el('nextMediaBtn').innerHTML = icons.next;
+el('videoRotateBtn').innerHTML = icons.rotate;
 el('videoFullscreenBtn').innerHTML = icons.fullscreen;
 document.querySelectorAll('.close-btn').forEach((b) => { b.innerHTML = icons.close; });
 

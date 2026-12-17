@@ -525,3 +525,36 @@ svg.m-icon {
   outline: none;
 }
 .chat-bar input:focus { border-color: var(--primary); }
+
+.progress-wrap {
+  width: 100%;
+  max-width: 300px;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 4px auto;
+}
+.progress-bar {
+  width: 0%;
+  height: 100%;
+  background: var(--tg-blue);
+  transition: width 0.15s linear;
+}
+.center-play-btn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 9;
+}
