@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Collective Gallery" />
+  <meta name="theme-color" content="#0e1015" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <title>Collective Gallery</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-row">
+        <button id="channelBtn" class="channel-btn" title="Switch Channel">
+          <span id="channelTitle">Select Channel</span>
+          <span class="caret">▾</span>
+        </button>
+        <div class="actions">
+          <button id="searchToggleBtn" class="icon-btn" title="Search">🔍</button>
+          <button id="viewToggleBtn" class="icon-btn" title="Grid / List View">☷</button>
+          <button id="refreshBtn" class="icon-btn" title="Refresh">↻</button>
+          <button id="deviceBtn" class="icon-btn" title="Switch Device">👤</button>
+        </div>
+      </div>
+
+      <div id="searchBar" class="search-bar hidden">
+        <input id="searchInput" type="search" placeholder="Search files, videos, zips..." />
+      </div>
+
+      <nav class="tabs" id="tabs">
+        <button class="tab active" data-cat="all">All (0)</button>
+        <button class="tab" data-cat="photos">Photos (0)</button>
+        <button class="tab" data-cat="videos">Videos (0)</button>
+        <button class="tab" data-cat="archives">Zip (0)</button>
+        <button class="tab" data-cat="files">Files (0)</button>
+        <button class="tab" data-cat="favorites">★ Fav (0)</button>
+      </nav>
+    </header>
+
+    <main id="content" class="content">
+      <div id="statusBanner" class="status-banner">Connecting to cloud...</div>
+      <div id="mediaContainer" class="grid-view"></div>
+    </main>
+  </div>
+
+  <!-- Device Switcher Modal -->
+  <div id="deviceModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Registered Devices</h3>
+        <button class="close-btn" data-close="deviceModal">✕</button>
+      </div>
+      <div id="deviceList" class="modal-list"></div>
+    </div>
+  </div>
+
+  <!-- Channel Switcher Modal -->
+  <div id="channelModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Select Channel / Group</h3>
+        <button class="close-btn" data-close="channelModal">✕</button>
+      </div>
+      <input id="channelSearchInput" class="modal-search" type="search" placeholder="Search channel..." />
+      <div id="channelList" class="modal-list"></div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Media Viewer -->
+  <div id="viewerModal" class="viewer hidden">
+    <div class="viewer-top">
+      <button id="viewerBackBtn" class="icon-btn">←</button>
+      <div class="viewer-meta">
+        <div id="viewerTitle" class="viewer-title"></div>
+        <div id="viewerSub" class="viewer-sub"></div>
+      </div>
+      <button id="viewerSlideshowBtn" class="icon-btn" title="Slideshow">▶</button>
+      <button id="viewerFavBtn" class="icon-btn" title="Favorite">☆</button>
+      <a id="viewerDownloadBtn" class="icon-btn" download title="Download">⬇</a>
+    </div>
+
+    <div id="viewerStage" class="viewer-stage">
+      <button id="prevMediaBtn" class="nav-arrow left">‹</button>
+      <div id="viewerBody" class="viewer-body"></div>
+      <button id="nextMediaBtn" class="nav-arrow right">›</button>
+    </div>
+
+    <div id="viewerHint" class="viewer-hint hidden"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
