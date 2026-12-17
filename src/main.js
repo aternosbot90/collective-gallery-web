@@ -889,7 +889,7 @@ function openForwardPicker(targets) {
           if (!confirm(`Add ${targets.length} item(s) from "${state.activeChannel.title}" to "${dest.title}"?`)) return;
           setBanner(`Forwarding ${targets.length} item(s) to ${dest.title}...`, true);
           try {
-            const ids = targets.map((t) => t.msgId);
+            const ids = [...new Set(targets.map((t) => t.msgId))].sort((a, b) => a - b);
             for (let i = 0; i < ids.length; i += 50) {
               await state.client.forwardMessages(dest.entity, {
                 messages: ids.slice(i, i + 50),
