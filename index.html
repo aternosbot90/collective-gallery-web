@@ -14,9 +14,40 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div id="app">
+  <!-- Auth Screen -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <img src="icon.svg" alt="Logo" class="auth-logo" />
+      <h2>Collective Gallery</h2>
+      <p class="auth-sub">Direct Telegram Cloud Viewer</p>
+
+      <div id="authStepPhone" class="auth-step">
+        <input id="phoneInput" type="tel" value="+91" placeholder="+917678511710" />
+        <button id="sendCodeBtn" class="primary-btn">Send Login Code</button>
+      </div>
+
+      <div id="authStepCode" class="auth-step hidden">
+        <p class="auth-hint">Enter the code sent to your Telegram app</p>
+        <input id="codeInput" type="text" inputmode="numeric" placeholder="Login Code" />
+        <button id="verifyCodeBtn" class="primary-btn">Verify Code</button>
+      </div>
+
+      <div id="authStepPassword" class="auth-step hidden">
+        <p id="passwordHint" class="auth-hint"></p>
+        <input id="passwordInput" type="password" placeholder="2FA Password" />
+        <button id="verifyPasswordBtn" class="primary-btn">Unlock</button>
+      </div>
+
+      <div id="authStatus" class="auth-status"></div>
+      <div id="authSavedList" class="auth-saved-list"></div>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div id="app" class="hidden">
     <header class="topbar">
-      <div class="topbar-row">
+      <div id="normalTopbar" class="topbar-row">
+        <button id="remoteBackBtn" class="icon-btn hidden" title="Back to My Account">←</button>
         <button id="channelBtn" class="channel-btn" title="Switch Channel">
           <span id="channelTitle">Select Channel</span>
           <span class="caret">▾</span>
@@ -24,9 +55,17 @@
         <div class="actions">
           <button id="searchToggleBtn" class="icon-btn" title="Search">🔍</button>
           <button id="viewToggleBtn" class="icon-btn" title="Grid / List View">☷</button>
+          <button id="zipTabBtn" class="icon-btn" title="Download Tab as ZIP">🗜️</button>
           <button id="refreshBtn" class="icon-btn" title="Refresh">↻</button>
-          <button id="deviceBtn" class="icon-btn" title="Switch Device">👤</button>
+          <button id="accountBtn" class="icon-btn" title="Account">👤</button>
         </div>
+      </div>
+
+      <div id="selectionTopbar" class="topbar-row hidden">
+        <button id="cancelSelectBtn" class="icon-btn">✕</button>
+        <span id="selectCountLabel" style="font-weight:700;flex:1">0 selected</span>
+        <button id="selectAllBtn" class="icon-btn" title="Select All">☑</button>
+        <button id="zipSelectedBtn" class="primary-btn" style="padding:6px 12px;width:auto">ZIP</button>
       </div>
 
       <div id="searchBar" class="search-bar hidden">
@@ -44,19 +83,28 @@
     </header>
 
     <main id="content" class="content">
-      <div id="statusBanner" class="status-banner">Connecting to cloud...</div>
+      <div id="statusBanner" class="status-banner hidden">Loading...</div>
       <div id="mediaContainer" class="grid-view"></div>
+      <div id="loadMoreWrap" style="text-align:center;padding:14px">
+        <button id="loadMoreBtn" class="secondary-btn hidden">Load Older Items</button>
+      </div>
     </main>
   </div>
 
-  <!-- Device Switcher Modal -->
-  <div id="deviceModal" class="modal hidden">
+  <!-- Account Switcher Modal -->
+  <div id="accountModal" class="modal hidden">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Registered Devices</h3>
-        <button class="close-btn" data-close="deviceModal">✕</button>
+        <h3>Telegram Accounts</h3>
+        <button class="close-btn" data-close="accountModal">✕</button>
       </div>
-      <div id="deviceList" class="modal-list"></div>
+      <div id="localAccountList" class="modal-list"></div>
+      <div id="remoteDeviceSection" class="hidden">
+        <div class="section-label">Remote Devices (Cloud)</div>
+        <div id="remoteDeviceList" class="modal-list"></div>
+      </div>
+      <button id="addAccountBtn" class="secondary-btn">+ Add Another Account</button>
+      <button id="logoutBtn" class="danger-btn">Log Out Current Account</button>
     </div>
   </div>
 
@@ -90,10 +138,8 @@
       <div id="viewerBody" class="viewer-body"></div>
       <button id="nextMediaBtn" class="nav-arrow right">›</button>
     </div>
-
-    <div id="viewerHint" class="viewer-hint hidden"></div>
   </div>
 
-  <script src="app.js"></script>
+  <script src="bundle.js"></script>
 </body>
 </html>
