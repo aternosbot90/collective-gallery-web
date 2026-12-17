@@ -1,6 +1,7 @@
 const { TelegramClient, Api } = require('telegram');
 const { StringSession } = require('telegram/sessions');
 const JSZip = require('jszip');
+const icons = require('./icons');
 
 const APP_API_ID = 25987170;
 const APP_API_HASH = '5178726be577fbd7f2f4069f061ee34c';
@@ -61,11 +62,33 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function iconFor(cat) {
-  if (cat === 'photos') return '🖼️';
-  if (cat === 'videos') return '🎬';
-  if (cat === 'archives') return '🗜️';
-  return '📄';
+function iconFor(cat, sz = 32) {
+  if (cat === 'photos') return `<span style="color:var(--sky)">${icons.image(sz)}</span>`;
+  if (cat === 'videos') return `<span style="color:var(--sky)">${icons.video(sz)}</span>`;
+  if (cat === 'archives') return `<span style="color:var(--amber)">${icons.zip(sz)}</span>`;
+  return `<span style="color:var(--sky)">${icons.file(sz)}</span>`;
+}
+
+function formatDuration(sec) {
+  if (!sec || isNaN(sec)) return '0:00';
+  const s = Math.floor(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+    : `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function setBanner(msg, loading = true) {
+  const banner = el('statusBanner');
+  if (!msg) {
+    banner.classList.add('hidden');
+    return;
+  }
+  banner.querySelector('.spinner').classList.toggle('hidden', !loading);
+  el('statusText').textContent = msg;
+  banner.classList.remove('hidden');
 }
 
 function classify(name, mime, media) {
@@ -443,8 +466,7 @@ async function selectChannel(ch) {
 
 async function loadMoreHistory() {
   if (!state.activeChannel || !state.hasMore) return;
-  el('statusBanner').textContent = 'Loading media...';
-  el('statusBanner').classList.remove('hidden');
+  setBanner('Loading media...', true);
 
   const msgs = await state.client.getMessages(state.activeChannel.entity, {
     limit: 80,
@@ -533,7 +555,7 @@ async function loadThumb(item) {
           } else {
             tile.innerHTML = `
               <img src="${url}" loading="lazy" />
-              ${item.category === 'videos' ? '<div class="tile-play">▶</div>' : ''}
+              ${item.category === 'videos' ? `<div class="tile-play">${icons.play(20)}</div>` : ''}
               ${item.size && item.category !== 'photos' ? `<div class="tile-badge">${formatBytes(item.size)}</div>` : ''}
             `;
           }
@@ -571,7 +593,7 @@ function updateTabCounts() {
     files: src.filter((x) => x.category === 'files').length,
     favorites: src.filter((x) => state.favorites.has(keyOf(x))).length,
   };
-  const labels = { all: 'All', photos: 'Photos', videos: 'Videos', archives: 'Zip', files: 'Files', favorites: '★ Fav' };
+  const labels = { all: 'All', photos: 'Photos', videos: 'Videos', archives: 'Zip', files: 'Files', favorites: 'Fav' };
   document.querySelectorAll('#tabs .tab').forEach((btn) => {
     const cat = btn.dataset.cat;
     btn.textContent = `${labels[cat]} (${counts[cat] || 0})`;
@@ -582,7 +604,6 @@ function updateTabCounts() {
 function renderMedia() {
   updateTabCounts();
   const container = el('mediaContainer');
-  const banner = el('statusBanner');
   const filtered = getFilteredItems();
 
   const selMode = state.selectedIds.size > 0;
@@ -594,16 +615,20 @@ function renderMedia() {
   container.innerHTML = '';
 
   if (!filtered.length) {
-    banner.textContent = 'No media items in this view.';
-    banner.classList.remove('hidden');
+    setBanner('No media items in this view.', false);
     return;
   }
-  banner.classList.add('hidden');
+  setBanner(null);
 
   filtered.forEach((item, idx) => {
     const k = state.remoteMode ? item.id : item.key;
-    const thumb = state.remoteMode ? item.thumb_url : state.thumbUrls.get(k);
+    const thumb = state.remoteMode
+      ? (item.thumb_url || (item.category === 'photos' ? item.file_url : null))
+      : state.thumbUrls.get(k);
     const isSel = state.selectedIds.has(k);
+    const isFav = state.favorites.has(k);
+    const dateMs = state.remoteMode ? item.date_ms : item.dateMs;
+    const dateStr = dateMs ? new Date(dateMs).toLocaleDateString(undefined, { day: '2-digit', month: 'short' }) : '';
 
     const div = document.createElement('div');
     div.dataset.tileKey = k;
@@ -611,18 +636,28 @@ function renderMedia() {
       div.className = `list-tile ${isSel ? 'selected' : ''}`;
       div.innerHTML = `
         <div class="list-thumb">
-          ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" />` : iconFor(item.category)}
+          ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" />` : iconFor(item.category, 26)}
         </div>
         <div class="list-info">
           <div class="list-title">${escapeHtml(item.name)}</div>
-          <div class="list-sub">${item.category.toUpperCase()} • ${formatBytes(item.size)}</div>
+          <div class="list-sub">${item.category.toUpperCase()} • ${formatBytes(item.size)}${dateStr ? ` • ${dateStr}` : ''}</div>
         </div>
+        <button class="icon-btn list-fav-btn" style="color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(20) : icons.starOutline(20)}</button>
       `;
+      div.querySelector('.list-fav-btn').onclick = (ev) => {
+        ev.stopPropagation();
+        if (state.favorites.has(k)) state.favorites.delete(k);
+        else state.favorites.add(k);
+        localStorage.setItem('cg_favs', JSON.stringify([...state.favorites]));
+        renderMedia();
+      };
     } else {
       div.className = `grid-tile ${isSel ? 'selected' : ''}`;
       div.innerHTML = `
-        ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" />` : `<div style="font-size:26px">${iconFor(item.category)}</div><div class="tile-name">${escapeHtml(item.name)}</div>`}
-        ${item.category === 'videos' ? '<div class="tile-play">▶</div>' : ''}
+        ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" />` : `${iconFor(item.category, 32)}<div class="tile-name">${escapeHtml(item.name)}</div>`}
+        ${item.category === 'videos' ? `<div class="tile-play">${icons.play(20)}</div>` : ''}
+        ${isFav ? `<div class="tile-fav">${icons.star(18)}</div>` : ''}
+        ${isSel ? `<div class="tile-check">${icons.checkCircle}</div>` : ''}
         ${item.size && item.category !== 'photos' ? `<div class="tile-badge">${formatBytes(item.size)}</div>` : ''}
       `;
     }
@@ -695,14 +730,18 @@ async function openViewer(idx) {
   el('viewerModal').classList.remove('hidden');
   el('viewerTitle').textContent = item.name;
   el('viewerSub').textContent = `${idx + 1} / ${filtered.length} • ${formatBytes(item.size)}`;
-  el('viewerFavBtn').textContent = state.favorites.has(k) ? '★' : '☆';
-  el('viewerBody').innerHTML = '<div style="color:#ccc">Loading...</div>';
+  el('viewerFavBtn').innerHTML = state.favorites.has(k)
+    ? `<span style="color:var(--gold)">${icons.star(22)}</span>`
+    : icons.starOutline(22);
+  el('videoControls').classList.add('hidden');
+  el('viewerTop').style.opacity = '1';
+  el('viewerBody').innerHTML = '<div class="spinner"></div>';
 
   const url = await getDownloadUrl(item);
   if (state.viewerIdx !== idx) return;
 
   if (!url) {
-    el('viewerBody').innerHTML = '<div style="color:#f66">Could not load media (remote device offline).</div>';
+    el('viewerBody').innerHTML = '<div style="color:#f2b8b5">Could not load media (remote device offline).</div>';
     return;
   }
 
@@ -710,29 +749,126 @@ async function openViewer(idx) {
   el('viewerDownloadBtn').download = item.name;
 
   if (item.category === 'photos') {
-    el('viewerBody').innerHTML = `<img src="${url}" alt="${escapeHtml(item.name)}" />`;
+    el('viewerBody').innerHTML = `<img id="zoomImg" src="${url}" alt="${escapeHtml(item.name)}" />`;
+    let zoomed = false;
+    el('zoomImg').ondblclick = () => {
+      zoomed = !zoomed;
+      el('zoomImg').style.transform = zoomed ? 'scale(2.2)' : 'scale(1)';
+    };
   } else if (item.category === 'videos') {
-    el('viewerBody').innerHTML = `<video id="activeVideo" src="${url}" controls autoplay playsinline></video>`;
+    el('viewerBody').innerHTML = `<video id="activeVideo" src="${url}" autoplay playsinline></video>`;
+    el('videoControls').classList.remove('hidden');
+    wireTelegramVideoPlayer(el('activeVideo'));
   } else {
     el('viewerBody').innerHTML = `
       <div style="text-align:center;padding:24px">
-        <div style="font-size:52px">${iconFor(item.category)}</div>
-        <div style="margin:12px 0;font-weight:600">${escapeHtml(item.name)}</div>
-        <a href="${url}" download="${escapeHtml(item.name)}" style="color:#3390ec;font-weight:600">Download (${formatBytes(item.size)})</a>
+        <div>${iconFor(item.category, 64)}</div>
+        <div style="margin:12px 0;font-weight:600;font-size:16px">${escapeHtml(item.name)}</div>
+        <div style="color:var(--muted);margin-bottom:18px">${formatBytes(item.size)}</div>
+        <a href="${url}" download="${escapeHtml(item.name)}" class="pill-btn" style="text-decoration:none">${icons.download} Save to Downloads</a>
       </div>
     `;
   }
 }
 
+function showViewerHud(text) {
+  const hud = el('viewerHud');
+  hud.textContent = text;
+  hud.classList.remove('hidden');
+  clearTimeout(hud._t);
+  hud._t = setTimeout(() => hud.classList.add('hidden'), 650);
+}
+
+function wireTelegramVideoPlayer(video) {
+  if (!video) return;
+  const speeds = [0.5, 1, 1.25, 1.5, 2];
+  let speedIdx = 1;
+  let overlayVisible = true;
+  let hideTimer;
+
+  const setOverlay = (show) => {
+    overlayVisible = show;
+    el('viewerTop').style.opacity = show ? '1' : '0';
+    el('videoControls').style.opacity = show ? '1' : '0';
+    el('viewerTop').style.pointerEvents = show ? 'auto' : 'none';
+    el('videoControls').style.pointerEvents = show ? 'auto' : 'none';
+    clearTimeout(hideTimer);
+    if (show && !video.paused) {
+      hideTimer = setTimeout(() => setOverlay(false), 3500);
+    }
+  };
+
+  const syncUi = () => {
+    el('videoPlayPauseBtn').innerHTML = video.paused ? icons.play(22) : icons.pause(22);
+    const dur = video.duration || 0;
+    const cur = video.currentTime || 0;
+    el('videoTimeLabel').textContent = `${formatDuration(cur)} / ${formatDuration(dur)}`;
+    if (dur > 0) el('videoSeekbar').value = Math.round((cur / dur) * 1000);
+  };
+
+  video.ontimeupdate = syncUi;
+  video.onplay = () => { syncUi(); setOverlay(true); };
+  video.onpause = () => { syncUi(); setOverlay(true); };
+  video.onloadedmetadata = syncUi;
+  syncUi();
+
+  el('videoPlayPauseBtn').onclick = () => (video.paused ? video.play() : video.pause());
+  el('videoSeekbar').oninput = (e) => {
+    if (video.duration > 0) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
+  };
+  el('videoSpeedBtn').textContent = '1x';
+  el('videoSpeedBtn').onclick = () => {
+    speedIdx = (speedIdx + 1) % speeds.length;
+    video.playbackRate = speeds[speedIdx];
+    el('videoSpeedBtn').textContent = `${speeds[speedIdx]}x`;
+  };
+  el('videoFullscreenBtn').onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else el('viewerModal').requestFullscreen?.().catch(() => video.webkitEnterFullscreen?.());
+  };
+
+  let lastTap = 0;
+  let holdTimer = null;
+  let holding2x = false;
+
+  video.onpointerdown = () => {
+    holdTimer = setTimeout(() => {
+      holding2x = true;
+      video.playbackRate = 2;
+      showViewerHud('2x Speed >>');
+    }, 450);
+  };
+  video.onpointerup = (ev) => {
+    clearTimeout(holdTimer);
+    if (holding2x) {
+      holding2x = false;
+      video.playbackRate = speeds[speedIdx];
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTap < 280) {
+      const rect = video.getBoundingClientRect();
+      const isLeft = ev.clientX < rect.left + rect.width / 2;
+      video.currentTime = Math.max(0, Math.min(video.duration || 1e9, video.currentTime + (isLeft ? -10 : 10)));
+      showViewerHud(isLeft ? '« -10s' : '+10s »');
+      lastTap = 0;
+    } else {
+      lastTap = now;
+      setTimeout(() => {
+        if (lastTap === now) setOverlay(!overlayVisible);
+      }, 290);
+    }
+  };
+}
+
 async function exportZip(targets) {
   if (!targets.length) return;
   const zip = new JSZip();
-  el('statusBanner').textContent = `Packing ${targets.length} files into ZIP...`;
-  el('statusBanner').classList.remove('hidden');
+  setBanner(`Packing ${targets.length} files into ZIP...`, true);
 
   for (let i = 0; i < targets.length; i++) {
     const it = targets[i];
-    el('statusBanner').textContent = `Packing ${i + 1}/${targets.length}: ${it.name}`;
+    setBanner(`Packing ${i + 1}/${targets.length}: ${it.name}`, true);
     try {
       if (state.remoteMode) {
         const url = await getDownloadUrl(it);
@@ -779,6 +915,7 @@ el('searchInput').oninput = (e) => {
 };
 el('viewToggleBtn').onclick = () => {
   state.isListView = !state.isListView;
+  el('viewToggleBtn').innerHTML = state.isListView ? icons.grid : icons.list;
   renderMedia();
 };
 el('refreshBtn').onclick = () => {
@@ -867,7 +1004,7 @@ el('accountBtn').onclick = async () => {
     (devs || []).filter((d) => d.phone !== state.me?.phone).forEach((d) => {
       const div = document.createElement('div');
       div.className = 'modal-item';
-      div.innerHTML = `<div><strong>📱 ${escapeHtml(d.name)}</strong><div style="font-size:12px;color:#9aa3b2">${escapeHtml(d.phone)}</div></div><span>›</span>`;
+      div.innerHTML = `<div style="display:flex;align-items:center;gap:10px"><span style="color:#64B5F6">${icons.phone}</span><div><strong>${escapeHtml(d.name)}</strong><div style="font-size:12px;color:var(--muted)">${escapeHtml(d.phone)}</div></div></div><span>${icons.next}</span>`;
       div.onclick = async () => {
         el('accountModal').classList.add('hidden');
         await enterRemoteDevice(d);
@@ -890,13 +1027,12 @@ async function enterRemoteDevice(device) {
 async function selectRemoteChannel(ch) {
   state.remoteChannel = ch;
   el('channelTitle').textContent = `${ch.title} • ${state.remoteDevice.name}`;
-  el('statusBanner').textContent = 'Loading remote channel...';
-  el('statusBanner').classList.remove('hidden');
+  setBanner('Loading remote channel...', true);
   state.remoteItems = await sbFetch(
     `/rest/v1/media_items?phone=eq.${encodeURIComponent(ch.phone)}&chat_id=eq.${ch.chat_id}&select=*&order=message_id.desc&limit=500`
   );
   if (!state.remoteItems.length) {
-    el('statusBanner').textContent = `Syncing "${ch.title}" from ${state.remoteDevice.name}...`;
+    setBanner(`Syncing "${ch.title}" from ${state.remoteDevice.name}...`, true);
     const reqId = `${ch.phone}:${ch.chat_id}:0:sync`;
     await sbFetch('/rest/v1/file_requests?on_conflict=id', {
       method: 'POST',
@@ -965,9 +1101,11 @@ el('viewerSlideshowBtn').onclick = () => {
   if (state.slideshowTimer) {
     clearInterval(state.slideshowTimer);
     state.slideshowTimer = null;
-    el('viewerSlideshowBtn').textContent = '▶';
+    el('viewerSlideshowBtn').innerHTML = icons.slideshow;
+    el('viewerSlideshowBtn').style.color = 'var(--text)';
   } else {
-    el('viewerSlideshowBtn').textContent = '⏸';
+    el('viewerSlideshowBtn').innerHTML = icons.pause(22);
+    el('viewerSlideshowBtn').style.color = 'var(--primary)';
     state.slideshowTimer = setInterval(() => {
       const len = getFilteredItems().length;
       if (len) openViewer((state.viewerIdx + 1) % len);
@@ -981,7 +1119,9 @@ el('viewerFavBtn').onclick = () => {
   if (state.favorites.has(k)) state.favorites.delete(k);
   else state.favorites.add(k);
   localStorage.setItem('cg_favs', JSON.stringify([...state.favorites]));
-  el('viewerFavBtn').textContent = state.favorites.has(k) ? '★' : '☆';
+  el('viewerFavBtn').innerHTML = state.favorites.has(k)
+    ? `<span style="color:var(--gold)">${icons.star(22)}</span>`
+    : icons.starOutline(22);
   renderMedia();
 };
 el('prevMediaBtn').onclick = () => openViewer(state.viewerIdx - 1);
@@ -993,6 +1133,25 @@ el('viewerStage').addEventListener('touchend', (e) => {
   const dx = e.changedTouches[0].screenX - touchStartX;
   if (Math.abs(dx) > 60) openViewer(dx < 0 ? state.viewerIdx + 1 : state.viewerIdx - 1);
 }, { passive: true });
+
+// Mount crisp SVG icons into static controls
+el('channelCaret').innerHTML = icons.caret;
+el('remoteBackBtn').innerHTML = icons.back;
+el('searchToggleBtn').innerHTML = icons.search;
+el('viewToggleBtn').innerHTML = icons.list;
+el('zipTabBtn').innerHTML = icons.zip(22);
+el('refreshBtn').innerHTML = icons.refresh;
+el('accountBtn').innerHTML = icons.account;
+el('cancelSelectBtn').innerHTML = icons.close;
+el('selectAllBtn').innerHTML = icons.selectAll;
+el('zipSelectedBtn').innerHTML = `${icons.zip(18)} ZIP`;
+el('viewerBackBtn').innerHTML = icons.back;
+el('viewerSlideshowBtn').innerHTML = icons.slideshow;
+el('viewerDownloadBtn').innerHTML = icons.download;
+el('prevMediaBtn').innerHTML = icons.prev;
+el('nextMediaBtn').innerHTML = icons.next;
+el('videoFullscreenBtn').innerHTML = icons.fullscreen;
+document.querySelectorAll('.close-btn').forEach((b) => { b.innerHTML = icons.close; });
 
 // Boot
 if (!state.accounts.length) {
