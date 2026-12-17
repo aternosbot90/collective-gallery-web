@@ -445,7 +445,10 @@ async function loadChannels() {
   if (preferred) await selectChannel(preferred);
 }
 
+let autoLoadToken = 0;
 async function selectChannel(ch) {
+  autoLoadToken++;
+  const myToken = autoLoadToken;
   state.activeChannel = ch;
   state.items = [];
   state.oldestMsgId = 0;
@@ -453,7 +456,10 @@ async function selectChannel(ch) {
   state.selectedIds.clear();
   el('channelTitle').textContent = ch.title;
   el('uploadBtn').classList.toggle('hidden', !ch.canUpload);
-  await loadMoreHistory();
+  while (state.hasMore && myToken === autoLoadToken && state.activeChannel?.id === ch.id && !state.remoteMode) {
+    await loadMoreHistory();
+    await new Promise((r) => setTimeout(r, 350));
+  }
 }
 
 async function loadMoreHistory() {
