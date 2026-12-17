@@ -500,3 +500,28 @@ svg.m-icon {
 .auth-status { font-size: 13px; color: #f2b8b5; min-height: 18px; }
 .auth-saved-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .section-label { font-size: 12px; color: var(--primary); font-weight: 600; margin-top: 6px; }
+
+.chat-bar {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  background: var(--surface);
+  border-top: 1px solid #25232b;
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chat-bar input {
+  flex: 1;
+  padding: 10px 14px;
+  border-radius: 20px;
+  border: 1px solid #36343b;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+}
+.chat-bar input:focus { border-color: var(--primary); }

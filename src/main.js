@@ -102,8 +102,24 @@ function classify(name, mime, media) {
 }
 
 function parseMessage(msg) {
-  if (!msg || !msg.media) return null;
+  if (!msg) return null;
   const dateMs = (msg.date || 0) * 1000;
+  if (!msg.media) {
+    const body = (msg.message || '').trim();
+    if (!body) return null;
+    return {
+      key: `${msg.chatId}:${msg.id}`,
+      msgId: msg.id,
+      chatId: Number(msg.chatId?.valueOf?.() ?? msg.chatId),
+      name: body,
+      text: body,
+      mime: 'text/plain',
+      size: 0,
+      dateMs,
+      category: 'text',
+      msg,
+    };
+  }
   if (msg.media instanceof Api.MessageMediaPhoto && msg.media.photo) {
     const sizes = msg.media.photo.sizes || [];
     const largest = sizes.reduce((b, s) => ((s.size || 0) > (b?.size || 0) ? s : b), null);
@@ -570,7 +586,7 @@ function getFilteredItems() {
   return src.filter((item) => {
     const k = state.remoteMode ? item.id : item.key;
     const catOk =
-      state.category === 'all' ||
+      (state.category === 'all' && (state.isListView || item.category !== 'text')) ||
       (state.category === 'favorites' ? state.favorites.has(k) : item.category === state.category);
     const qOk = !state.search || item.name.toLowerCase().includes(state.search.toLowerCase());
     return catOk && qOk;
@@ -605,6 +621,8 @@ function renderMedia() {
   el('normalTopbar').classList.toggle('hidden', selMode);
   el('selectionTopbar').classList.toggle('hidden', !selMode);
   el('selectCountLabel').textContent = `${state.selectedIds.size} selected`;
+  const showChatBar = state.isListView && !state.remoteMode && !!state.activeChannel?.canUpload && !selMode;
+  el('chatBar').classList.toggle('hidden', !showChatBar);
 
   container.className = state.isListView ? 'list-view' : 'grid-view';
   container.innerHTML = '';
@@ -629,16 +647,26 @@ function renderMedia() {
     div.dataset.tileKey = k;
     if (state.isListView) {
       div.className = `list-tile ${isSel ? 'selected' : ''}`;
-      div.innerHTML = `
-        <div class="list-thumb">
-          ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" />` : iconFor(item.category, 26)}
-        </div>
-        <div class="list-info">
-          <div class="list-title">${escapeHtml(item.name)}</div>
-          <div class="list-sub">${item.category.toUpperCase()} • ${formatBytes(item.size)}${dateStr ? ` • ${dateStr}` : ''}</div>
-        </div>
-        <button class="icon-btn list-fav-btn" style="color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(20) : icons.starOutline(20)}</button>
-      `;
+      if (item.category === 'text') {
+        div.innerHTML = `
+          <div class="list-info">
+            <div style="font-size:14px;color:var(--text);white-space:pre-wrap;word-break:break-word">${escapeHtml(item.text || item.name)}</div>
+            <div class="list-sub">${dateStr}</div>
+          </div>
+          <button class="icon-btn list-fav-btn" style="color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(20) : icons.starOutline(20)}</button>
+        `;
+      } else {
+        div.innerHTML = `
+          <div class="list-thumb">
+            ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" />` : iconFor(item.category, 26)}
+          </div>
+          <div class="list-info">
+            <div class="list-title">${escapeHtml(item.name)}</div>
+            <div class="list-sub">${item.category.toUpperCase()} • ${formatBytes(item.size)}${dateStr ? ` • ${dateStr}` : ''}</div>
+          </div>
+          <button class="icon-btn list-fav-btn" style="color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(20) : icons.starOutline(20)}</button>
+        `;
+      }
       div.querySelector('.list-fav-btn').onclick = (ev) => {
         ev.stopPropagation();
         if (state.favorites.has(k)) state.favorites.delete(k);
@@ -1266,6 +1294,26 @@ el('remoteBackBtn').onclick = () => {
   renderMedia();
 };
 
+el('chatAttachBtn').onclick = () => el('fileUploadInput').click();
+async function sendChatText() {
+  const input = el('chatTextInput');
+  const text = input.value.trim();
+  if (!text || !state.activeChannel?.canUpload) return;
+  input.value = '';
+  try {
+    const sent = await state.client.sendMessage(state.activeChannel.entity, { message: text });
+    const parsed = parseMessage(sent);
+    if (parsed) {
+      state.items.unshift(parsed);
+      renderMedia();
+    }
+  } catch (err) {
+    alert(`Send failed: ${err.message}`);
+  }
+}
+el('chatSendBtn').onclick = sendChatText;
+el('chatTextInput').onkeydown = (e) => { if (e.key === 'Enter') sendChatText(); };
+
 el('uploadBtn').onclick = () => el('fileUploadInput').click();
 el('fileUploadInput').onchange = async (ev) => {
   const files = [...(ev.target.files || [])];
@@ -1377,6 +1425,8 @@ el('viewerSlideshowBtn').innerHTML = icons.slideshow;
 el('viewerDownloadBtn').innerHTML = icons.download;
 el('viewerForwardBtn').innerHTML = icons.forward;
 el('viewerDeleteBtn').innerHTML = icons.trash;
+el('chatAttachBtn').innerHTML = icons.upload;
+el('chatSendBtn').innerHTML = icons.forward;
 el('prevMediaBtn').innerHTML = icons.prev;
 el('nextMediaBtn').innerHTML = icons.next;
 el('videoFullscreenBtn').innerHTML = icons.fullscreen;
