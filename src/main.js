@@ -372,21 +372,71 @@ async function loadMoreHistory() {
     }
     state.items.push(...fresh);
     if (state.me?.phone && fresh.length) syncMediaToSupabase(state.me.phone, fresh);
-    fresh.slice(0, 24).forEach((it) => loadThumb(it));
+    queueThumbs(fresh);
   }
   el('loadMoreBtn').classList.toggle('hidden', !state.hasMore);
   renderMedia();
 }
 
+const thumbQueue = [];
+let activeThumbs = 0;
+
+function queueThumbs(items) {
+  for (const it of items) {
+    if (!state.thumbUrls.has(it.key)) thumbQueue.push(it);
+  }
+  pumpThumbQueue();
+}
+
+function pumpThumbQueue() {
+  while (activeThumbs < 4 && thumbQueue.length > 0) {
+    const it = thumbQueue.shift();
+    if (!it || state.thumbUrls.has(it.key)) continue;
+    activeThumbs++;
+    loadThumb(it).finally(() => {
+      activeThumbs--;
+      pumpThumbQueue();
+    });
+  }
+}
+
 async function loadThumb(item) {
   if (state.thumbUrls.has(item.key)) return;
   try {
-    const buf = await state.client.downloadMedia(item.msg, { thumb: 1 });
+    let buf = null;
+    if (item.msg.media instanceof Api.MessageMediaPhoto && item.msg.media.photo) {
+      const sizes = (item.msg.media.photo.sizes || []).filter((s) => !(s instanceof Api.PhotoStrippedSize));
+      const picked = sizes.find((s) => s.type === 'm') || sizes.find((s) => s.type === 's') || sizes[0];
+      buf = picked
+        ? await state.client.downloadMedia(item.msg, { thumb: picked })
+        : await state.client.downloadMedia(item.msg);
+    } else if (item.msg.media instanceof Api.MessageMediaDocument && item.msg.media.document) {
+      const thumbs = (item.msg.media.document.thumbs || []).filter((s) => !(s instanceof Api.PhotoStrippedSize));
+      if (thumbs.length) {
+        buf = await state.client.downloadMedia(item.msg, { thumb: thumbs[0] });
+      }
+    }
     if (buf && buf.length) {
       const url = URL.createObjectURL(new Blob([buf], { type: 'image/jpeg' }));
       state.thumbUrls.set(item.key, url);
-      const img = document.querySelector(`img[data-key="${item.key}"]`);
-      if (img) img.src = url;
+      const tile = document.querySelector(`[data-tile-key="${CSS.escape(item.key)}"]`);
+      if (tile) {
+        if (tile.classList.contains('list-tile')) {
+          const box = tile.querySelector('.list-thumb');
+          if (box) box.innerHTML = `<img src="${url}" loading="lazy" />`;
+        } else {
+          const existingImg = tile.querySelector('img');
+          if (existingImg) {
+            existingImg.src = url;
+          } else {
+            tile.innerHTML = `
+              <img src="${url}" loading="lazy" />
+              ${item.category === 'videos' ? '<div class="tile-play">▶</div>' : ''}
+              ${item.size && item.category !== 'photos' ? `<div class="tile-badge">${formatBytes(item.size)}</div>` : ''}
+            `;
+          }
+        }
+      }
     }
   } catch {}
 }
@@ -454,6 +504,7 @@ function renderMedia() {
     const isSel = state.selectedIds.has(k);
 
     const div = document.createElement('div');
+    div.dataset.tileKey = k;
     if (state.isListView) {
       div.className = `list-tile ${isSel ? 'selected' : ''}`;
       div.innerHTML = `
