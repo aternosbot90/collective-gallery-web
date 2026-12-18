@@ -1263,17 +1263,20 @@ async function openViewer(idx) {
 
   const isIosDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-  // iOS Safari chunk-buffered streaming via ManagedMediaSource/MediaSource + MP4Box (since iOS AVFoundation bypasses Service Workers)
-  if (item.category === 'videos' && !state.remoteMode && isIosDevice && resolveVideoMime(item) === 'video/mp4' && canUseMseStreaming()) {
+  const startMseStream = async () => {
+    if (resolveVideoMime(item) !== 'video/mp4' || !canUseMseStreaming()) {
+      openViewerFallbackDownload(idx, item, k);
+      return;
+    }
     el('viewerBody').innerHTML = `<video id="activeVideo" playsinline webkit-playsinline muted autoplay preload="auto"></video>`;
     const vid = el('activeVideo');
     el('videoControls').classList.remove('hidden');
     el('videoBufferingBox').classList.remove('hidden');
-    el('videoBufferingText').textContent = 'Buffering video...';
-    let fallbackTriggered = false;
-    const triggerIosFallback = () => {
-      if (fallbackTriggered || state.viewerIdx !== idx) return;
-      fallbackTriggered = true;
+    el('videoBufferingText').textContent = 'Buffering stream...';
+    let mseFailed = false;
+    const triggerMseFallback = () => {
+      if (mseFailed || state.viewerIdx !== idx) return;
+      mseFailed = true;
       if (activeMseCleanup) { activeMseCleanup(); activeMseCleanup = null; }
       el('videoBufferingBox').classList.add('hidden');
       el('videoControls').classList.add('hidden');
@@ -1293,26 +1296,12 @@ async function openViewer(idx) {
           vid.addEventListener('click', () => { vid.muted = false; showViewerHud('Sound on'); }, { once: true });
         }
       },
-      triggerIosFallback
+      triggerMseFallback
     );
-    el('viewerDownloadBtn').onclick = async (ev) => {
-      ev.preventDefault();
-      const blob = await downloadMediaWithProgress(item.msg, item.size, resolveVideoMime(item), (l, t, bps) => {
-        setBanner(`Downloading ${Math.round((l / (t || 1)) * 100)}% (${formatBytes(bps)}/s)...`, true, (l / (t || 1)) * 100);
-      }, null, item.name);
-      setBanner(null);
-      if (blob) {
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = item.name;
-        a.click();
-      }
-    };
-    return;
-  }
+  };
 
-  // Direct instant chunk-buffered streaming for Telegram videos via Service Worker Range proxy (non-iOS, since iOS AVFoundation bypasses SW)
-  if (item.category === 'videos' && !state.remoteMode && !isIosDevice && (await ensureStreamWorker())) {
+  // Primary: Service Worker Range proxy (works on Android Chrome, Desktop, and iOS 17+ Safari)
+  if (item.category === 'videos' && !state.remoteMode && (await ensureStreamWorker())) {
     streamMsgRegistry.set(item.key, item);
     const streamUrl = `/tg-stream/${encodeURIComponent(item.key)}?size=${item.size}&mime=${encodeURIComponent(resolveVideoMime(item))}`;
     el('viewerBody').innerHTML = `<video id="activeVideo" src="${streamUrl}" autoplay playsinline webkit-playsinline preload="auto"></video>`;
@@ -1326,9 +1315,16 @@ async function openViewer(idx) {
       fallbackTriggered = true;
       el('videoBufferingBox').classList.add('hidden');
       el('videoControls').classList.add('hidden');
-      openViewerFallbackDownload(idx, item, k);
+      if (isIosDevice) {
+        startMseStream();
+      } else {
+        openViewerFallbackDownload(idx, item, k);
+      }
     };
     vid.addEventListener('canplay', () => {
+      el('videoBufferingBox').classList.add('hidden');
+    });
+    vid.addEventListener('playing', () => {
       el('videoBufferingBox').classList.add('hidden');
     });
     vid.addEventListener('error', triggerFallbackDl, { once: true });
@@ -1346,6 +1342,11 @@ async function openViewer(idx) {
         a.click();
       }
     };
+    return;
+  }
+
+  if (item.category === 'videos' && !state.remoteMode && isIosDevice) {
+    await startMseStream();
     return;
   }
 
