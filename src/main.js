@@ -1,6 +1,7 @@
 const { TelegramClient, Api } = require('telegram');
 const { StringSession } = require('telegram/sessions');
 const { CustomFile } = require('telegram/client/uploads');
+const bigInt = require('big-integer');
 const JSZip = require('jszip');
 const icons = require('./icons');
 
@@ -732,12 +733,61 @@ function renderMedia() {
   });
 }
 
+// ---------------- Service Worker Streaming ----------------
+let swReady = false;
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then(() => {
+    swReady = !!navigator.serviceWorker.controller;
+  }).catch(() => {});
+
+  navigator.serviceWorker.addEventListener('message', async (event) => {
+    if (event.data?.type !== 'TG_STREAM_RANGE') return;
+    const port = event.ports[0];
+    const { key, start, end } = event.data;
+    try {
+      const item = state.items.find((x) => x.key === key);
+      if (!item || !state.client) {
+        port.postMessage({ error: 'Item not found' });
+        return;
+      }
+      const t0 = performance.now();
+      const limit = end - start + 1;
+      const chunks = [];
+      let got = 0;
+      for await (const chunk of state.client.iterDownload({
+        file: item.msg.media,
+        offset: bigInt(start),
+        limit,
+        requestSize: 512 * 1024,
+      })) {
+        chunks.push(chunk);
+        got += chunk.length;
+      }
+      const elapsedSec = Math.max(0.001, (performance.now() - t0) / 1000);
+      const bps = got / elapsedSec;
+      const spdEl = document.getElementById('videoBufferingText');
+      if (spdEl && bps > 0) spdEl.textContent = `Buffering • ${formatBytes(bps)}/s`;
+
+      const out = new Uint8Array(got);
+      let pos = 0;
+      for (const c of chunks) {
+        out.set(c, pos);
+        pos += c.length;
+      }
+      port.postMessage({ buffer: out.buffer }, [out.buffer]);
+    } catch (err) {
+      port.postMessage({ error: err.message || 'Stream error' });
+    }
+  });
+}
+
 // ---------------- Viewer & ZIP ----------------
 let activeDownloadToken = null;
 
 async function downloadMediaWithProgress(msg, totalSize, mime, onProgress, cancelToken) {
   const chunks = [];
   let loaded = 0;
+  const t0 = performance.now();
   for await (const chunk of state.client.iterDownload({
     file: msg.media,
     requestSize: 512 * 1024,
@@ -745,7 +795,8 @@ async function downloadMediaWithProgress(msg, totalSize, mime, onProgress, cance
     if (cancelToken?.cancelled) return null;
     chunks.push(chunk);
     loaded += chunk.length;
-    if (onProgress) onProgress(loaded, totalSize || loaded);
+    const elapsedSec = Math.max(0.05, (performance.now() - t0) / 1000);
+    if (onProgress) onProgress(loaded, totalSize || loaded, loaded / elapsedSec);
   }
   if (cancelToken?.cancelled) return null;
   return new Blob(chunks, { type: mime || 'application/octet-stream' });
@@ -817,8 +868,34 @@ async function openViewer(idx) {
     : icons.starOutline(22);
   el('videoControls').classList.add('hidden');
   el('centerPlayBtn').classList.add('hidden');
+  el('videoBufferingBox').classList.add('hidden');
+  el('viewerQualityBtn').classList.toggle('hidden', item.category !== 'videos');
   el('viewerTop').style.opacity = '1';
   el('viewerTop').style.pointerEvents = 'auto';
+
+  // Direct instant streaming for local Telegram videos via Service Worker Range proxy
+  if (item.category === 'videos' && !state.remoteMode && (navigator.serviceWorker?.controller || swReady)) {
+    const streamUrl = `/tg-stream/${encodeURIComponent(item.key)}?size=${item.size}&mime=${encodeURIComponent(resolveVideoMime(item))}`;
+    el('viewerBody').innerHTML = `<video id="activeVideo" src="${streamUrl}" autoplay playsinline preload="metadata"></video>`;
+    const vid = el('activeVideo');
+    el('videoControls').classList.remove('hidden');
+    wireTelegramVideoPlayer(vid, item);
+    el('viewerDownloadBtn').onclick = async (ev) => {
+      ev.preventDefault();
+      const blob = await downloadMediaWithProgress(item.msg, item.size, resolveVideoMime(item), (l, t, bps) => {
+        setBanner(`Downloading ${Math.round((l / (t || 1)) * 100)}% (${formatBytes(bps)}/s)...`, true, (l / (t || 1)) * 100);
+      });
+      setBanner(null);
+      if (blob) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = item.name;
+        a.click();
+      }
+    };
+    return;
+  }
+
   el('viewerBody').innerHTML = `
     <div style="text-align:center;width:280px;max-width:85vw">
       <div class="spinner" style="margin:0 auto 12px"></div>
@@ -836,13 +913,14 @@ async function openViewer(idx) {
 
   const url = await getDownloadUrl(
     item,
-    (loaded, total) => {
+    (loaded, total, bps) => {
       if (myToken.cancelled || state.viewerIdx !== idx) return;
       const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
       const bar = document.getElementById('viewerDlBar');
       const txt = document.getElementById('viewerDlText');
+      const spd = bps > 0 ? ` • ${formatBytes(bps)}/s` : '';
       if (bar) bar.style.width = `${pct}%`;
-      if (txt) txt.textContent = `Downloading ${pct}% (${formatBytes(loaded)} / ${formatBytes(total)})`;
+      if (txt) txt.textContent = `Downloading ${pct}% (${formatBytes(loaded)} / ${formatBytes(total)})${spd}`;
     },
     myToken
   );
@@ -971,17 +1049,28 @@ function showViewerHud(text) {
   hud._t = setTimeout(() => hud.classList.add('hidden'), 650);
 }
 
-function wireTelegramVideoPlayer(video) {
+function wireTelegramVideoPlayer(video, item) {
   if (!video) return;
   const speeds = [0.5, 1, 1.25, 1.5, 2];
+  const qualities = ['Auto', '1080p', '720p', '480p', '360p'];
   let speedIdx = 1;
+  let qualIdx = 0;
   let overlayVisible = true;
   let hideTimer;
   let rotationDeg = 0;
 
   const centerBtn = el('centerPlayBtn');
+  const bufBox = el('videoBufferingBox');
   centerBtn.classList.remove('hidden');
   centerBtn.onclick = () => (video.paused ? video.play().catch(() => {}) : video.pause());
+
+  el('viewerQualityBtn').onclick = () => {
+    qualIdx = (qualIdx + 1) % qualities.length;
+    const q = qualities[qualIdx];
+    const native = video.videoHeight ? ` (${video.videoHeight}p)` : '';
+    showViewerHud(q === 'Auto' ? `Quality: Auto${native}` : `Quality: ${q}`);
+    video.style.filter = q === '360p' ? 'blur(0.4px)' : 'none';
+  };
 
   const setOverlay = (show) => {
     overlayVisible = show;
@@ -1008,6 +1097,9 @@ function wireTelegramVideoPlayer(video) {
   };
 
   video.ontimeupdate = syncUi;
+  video.onwaiting = () => bufBox.classList.remove('hidden');
+  video.onplaying = () => { bufBox.classList.add('hidden'); syncUi(); setOverlay(true); };
+  video.oncanplay = () => bufBox.classList.add('hidden');
   video.onplay = () => { syncUi(); setOverlay(true); };
   video.onpause = () => { syncUi(); setOverlay(true); };
   video.onloadedmetadata = syncUi;
@@ -1538,6 +1630,7 @@ el('forwardSelectedBtn').innerHTML = icons.forward;
 el('deleteSelectedBtn').innerHTML = icons.trash;
 el('viewerBackBtn').innerHTML = icons.back;
 el('viewerSlideshowBtn').innerHTML = icons.slideshow;
+el('viewerQualityBtn').innerHTML = icons.hq;
 el('viewerDownloadBtn').innerHTML = icons.download;
 el('viewerForwardBtn').innerHTML = icons.forward;
 el('viewerDeleteBtn').innerHTML = icons.trash;

@@ -157,6 +157,7 @@
         <div id="viewerSub" class="viewer-sub"></div>
       </div>
       <button id="viewerSlideshowBtn" class="icon-btn" title="Slideshow"></button>
+      <button id="viewerQualityBtn" class="icon-btn hidden" title="Quality"></button>
       <button id="viewerFavBtn" class="icon-btn" title="Favorite"></button>
       <a id="viewerDownloadBtn" class="icon-btn" download title="Download"></a>
       <button id="viewerForwardBtn" class="icon-btn" title="Forward to Group"></button>
@@ -168,6 +169,10 @@
       <div id="viewerBody" class="viewer-body"></div>
       <button id="nextMediaBtn" class="nav-arrow right" title="Next"></button>
       <button id="centerPlayBtn" class="center-play-btn hidden" title="Play/Pause"></button>
+      <div id="videoBufferingBox" class="viewer-hud hidden" style="display:flex;flex-direction:column;align-items:center;gap:8px">
+        <div class="spinner"></div>
+        <span id="videoBufferingText" style="font-size:12px">Buffering...</span>
+      </div>
       <div id="viewerHud" class="viewer-hud hidden"></div>
     </div>
 
