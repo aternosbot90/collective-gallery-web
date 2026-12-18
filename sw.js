@@ -53,8 +53,8 @@ async function handleStreamRequest(event, url) {
             return;
           }
           const chunkEnd = totalSize > 0
-            ? Math.min(totalSize - 1, pos + 1024 * 1024 - 1)
-            : pos + 1024 * 1024 - 1;
+            ? Math.min(totalSize - 1, pos + 512 * 1024 - 1)
+            : pos + 512 * 1024 - 1;
           const buf = await fetchRangeFromClient(event, key, pos, chunkEnd);
           const u8 = new Uint8Array(buf);
           if (!u8.byteLength) {
@@ -77,14 +77,14 @@ async function handleStreamRequest(event, url) {
     }
 
     let start = 0;
-    let end = totalSize > 0 ? Math.min(totalSize - 1, 1024 * 1024 - 1) : 1024 * 1024 - 1;
+    let end = totalSize > 0 ? Math.min(totalSize - 1, 512 * 1024 - 1) : 512 * 1024 - 1;
     const m = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
     if (m) {
       start = Number(m[1]);
       if (m[2]) {
-        end = Math.min(Number(m[2]), start + 2 * 1024 * 1024 - 1);
+        end = Math.min(Number(m[2]), start + 1024 * 1024 - 1);
       } else {
-        end = totalSize > 0 ? Math.min(totalSize - 1, start + 1024 * 1024 - 1) : start + 1024 * 1024 - 1;
+        end = totalSize > 0 ? Math.min(totalSize - 1, start + 512 * 1024 - 1) : start + 512 * 1024 - 1;
       }
     }
     if (totalSize > 0 && end >= totalSize) end = totalSize - 1;

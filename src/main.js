@@ -924,8 +924,8 @@ function renderMedia() {
   }
 }
 
-// ---------------- Service Worker Streaming with 6MB Parallel Read-Ahead Cache ----------------
-const BLOCK_SIZE = 1024 * 1024;
+// ---------------- Service Worker Streaming with 512KB Fast-Start + Parallel Read-Ahead Cache ----------------
+const BLOCK_SIZE = 512 * 1024;
 const streamBlockCache = new Map(); // "key:blockIdx" -> Promise<Uint8Array>
 const streamMsgRegistry = new Map(); // key -> { msg, size }
 
@@ -1018,10 +1018,10 @@ if ('serviceWorker' in navigator) {
         Array.from({ length: lastBlock - firstBlock + 1 }, (_, i) => fetchStreamBlock(item, firstBlock + i))
       );
 
-      // Prefetch next 2 MB (2 blocks) ahead only for sequential playback, not tiny moov probes
-      if (end - start >= 200 * 1024) {
-        const maxBlocks = item.size > 0 ? Math.ceil(item.size / BLOCK_SIZE) : lastBlock + 3;
-        for (let b = lastBlock + 1; b <= Math.min(maxBlocks - 1, lastBlock + 2); b++) {
+      // Prefetch next 4 blocks (2 MB) in parallel for fast buffer & zero-stutter playback
+      if (end - start >= 100 * 1024) {
+        const maxBlocks = item.size > 0 ? Math.ceil(item.size / BLOCK_SIZE) : lastBlock + 5;
+        for (let b = lastBlock + 1; b <= Math.min(maxBlocks - 1, lastBlock + 4); b++) {
           fetchStreamBlock(item, b).catch(() => {});
         }
       }
@@ -1288,6 +1288,10 @@ async function openViewer(idx) {
       () => {
         el('videoBufferingBox').classList.add('hidden');
         vid.play().catch(() => {});
+        if (vid.muted) {
+          showViewerHud('Playing (tap video for sound)');
+          vid.addEventListener('click', () => { vid.muted = false; showViewerHud('Sound on'); }, { once: true });
+        }
       },
       triggerIosFallback
     );

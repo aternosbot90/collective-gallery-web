@@ -20,7 +20,7 @@ async function streamMp4WithMse(videoEl, item, fetchStreamBlock, blockSize, onRe
   videoEl.src = objUrl;
 
   const mp4 = MP4Box.createFile();
-  const trackQueues = new Map(); // sb -> { sb, queue: ArrayBuffer[], busy: false }
+  const trackQueues = new Map();
   let readyFired = false;
   let allAppended = false;
 
@@ -28,11 +28,21 @@ async function streamMp4WithMse(videoEl, item, fetchStreamBlock, blockSize, onRe
     if (aborted || entry.busy || !entry.queue.length || ms.readyState !== 'open') return;
     if (entry.sb.updating) return;
     entry.busy = true;
+    const seg = entry.queue[0];
     try {
-      const seg = entry.queue.shift();
       entry.sb.appendBuffer(seg);
-    } catch (_) {
+      entry.queue.shift();
+    } catch (err) {
       entry.busy = false;
+      if (err?.name === 'QuotaExceededError' && videoEl.currentTime > 20) {
+        try {
+          entry.busy = true;
+          entry.sb.remove(0, videoEl.currentTime - 15);
+          return;
+        } catch (_) {
+          entry.busy = false;
+        }
+      }
       onFallback();
     }
   };
@@ -69,7 +79,7 @@ async function streamMp4WithMse(videoEl, item, fetchStreamBlock, blockSize, onRe
           pumpSb(entry);
           maybeEndStream();
         });
-        mp4.setSegmentOptions(t.id, entry, { nbSamples: 60 });
+        mp4.setSegmentOptions(t.id, entry, { nbSamples: 45 });
       }
       if (!trackQueues.size) {
         onFallback();
@@ -94,24 +104,64 @@ async function streamMp4WithMse(videoEl, item, fetchStreamBlock, blockSize, onRe
     pumpSb(entry);
   };
 
+  const appendBlock = async (blockIdx) => {
+    const u8 = await fetchStreamBlock(item, blockIdx);
+    if (aborted || !u8 || !u8.byteLength) return false;
+    const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    ab.fileStart = blockIdx * blockSize;
+    mp4.appendBuffer(ab);
+    return true;
+  };
+
   ms.addEventListener('sourceopen', async () => {
     try {
       const totalBlocks = item.size > 0 ? Math.ceil(item.size / blockSize) : 1000;
-      for (let b = 0; b < totalBlocks; b++) {
-        if (aborted) return;
-        if (b + 1 < totalBlocks) fetchStreamBlock(item, b + 1).catch(() => {});
-        const u8 = await fetchStreamBlock(item, b);
-        if (aborted) return;
-        if (!u8 || !u8.byteLength) break;
-        const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
-        ab.fileStart = b * blockSize;
-        mp4.appendBuffer(ab);
-        if (b >= 2 && !readyFired) {
-          // Non-faststart MP4 (moov atom at end): fall back to full download
-          aborted = true;
-          onFallback();
-          return;
+      const fetchedEndBlocks = new Set();
+
+      // Fetch block 0 first (ftyp + moov if faststart)
+      if (!(await appendBlock(0))) {
+        if (!aborted) onFallback();
+        return;
+      }
+
+      // If moov atom wasn't in block 0, probe the end of the file (last 2 blocks) so non-faststart MP4s still stream!
+      if (!readyFired && totalBlocks > 1) {
+        const tailStart = Math.max(1, totalBlocks - 2);
+        for (let tb = tailStart; tb < totalBlocks; tb++) {
+          if (aborted) return;
+          fetchedEndBlocks.add(tb);
+          await appendBlock(tb);
         }
+      }
+
+      if (!readyFired && totalBlocks > 2) {
+        // Still no moov found in head or tail -> try block 1 before giving up
+        await appendBlock(1);
+      }
+
+      if (!readyFired) {
+        if (!aborted) onFallback();
+        return;
+      }
+
+      // Now stream remaining blocks sequentially with 2-block parallel prefetch
+      for (let b = 1; b < totalBlocks; b++) {
+        if (aborted) return;
+        if (fetchedEndBlocks.has(b)) continue;
+        for (let p = 1; p <= 2; p++) {
+          if (b + p < totalBlocks && !fetchedEndBlocks.has(b + p)) {
+            fetchStreamBlock(item, b + p).catch(() => {});
+          }
+        }
+        // Throttle buffer if way ahead of playback (> 25s buffered)
+        while (!aborted && videoEl.buffered.length > 0) {
+          const bufEnd = videoEl.buffered.end(videoEl.buffered.length - 1);
+          if (bufEnd - videoEl.currentTime < 25) break;
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        if (aborted) return;
+        const ok = await appendBlock(b);
+        if (!ok) break;
       }
       allAppended = true;
       mp4.flush();
