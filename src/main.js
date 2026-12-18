@@ -3,6 +3,7 @@ const { StringSession } = require('telegram/sessions');
 const { CustomFile } = require('telegram/client/uploads');
 const bigInt = require('big-integer');
 const JSZip = require('jszip');
+const { BlobReader, BlobWriter, ZipReader } = require('@zip.js/zip.js');
 const icons = require('./icons');
 
 const APP_API_ID = 25987170;
@@ -170,19 +171,24 @@ function classify(name, mime, media) {
 function parseMessage(msg) {
   if (!msg) return null;
   const dateMs = (msg.date || 0) * 1000;
+  const s = msg.sender;
+  const senderName = s ? ([s.firstName, s.lastName].filter(Boolean).join(' ') || s.title || (s.username ? `@${s.username}` : '')) : '';
+  const isOutgoing = !!msg.out;
+  const caption = (msg.message || '').trim();
   if (!msg.media) {
-    const body = (msg.message || '').trim();
-    if (!body) return null;
+    if (!caption) return null;
     return {
       key: `${msg.chatId}:${msg.id}`,
       msgId: msg.id,
       chatId: Number(msg.chatId?.valueOf?.() ?? msg.chatId),
-      name: body,
-      text: body,
+      name: caption,
+      text: caption,
       mime: 'text/plain',
       size: 0,
       dateMs,
       category: 'text',
+      senderName,
+      isOutgoing,
       msg,
     };
   }
@@ -194,10 +200,13 @@ function parseMessage(msg) {
       msgId: msg.id,
       chatId: Number(msg.chatId?.valueOf?.() ?? msg.chatId),
       name: `photo_${msg.id}.jpg`,
+      text: caption,
       mime: 'image/jpeg',
       size: largest?.size || 0,
       dateMs,
       category: 'photos',
+      senderName,
+      isOutgoing,
       msg,
     };
   }
@@ -215,10 +224,13 @@ function parseMessage(msg) {
       msgId: msg.id,
       chatId: Number(msg.chatId?.valueOf?.() ?? msg.chatId),
       name,
+      text: caption,
       mime,
       size,
       dateMs,
       category: classify(name, mime, msg.media),
+      senderName,
+      isOutgoing,
       msg,
     };
   }
@@ -715,26 +727,69 @@ function renderMedia() {
     const div = document.createElement('div');
     div.dataset.tileKey = k;
     if (inChat) {
-      div.className = `list-tile ${isSel ? 'selected' : ''}`;
-      if (item.category === 'text') {
+      const isChatMode = state.category === 'chat';
+      const timeStr = dateMs ? new Date(dateMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
+      if (isChatMode) {
+        div.style.cssText = `display:flex;justify-content:${item.isOutgoing ? 'flex-end' : 'flex-start'};padding:2px 4px;`;
+        const bubbleBg = isSel ? '#394e6b' : item.isOutgoing ? '#2b5278' : '#1e242e';
+        const senderHtml = !item.isOutgoing && item.senderName
+          ? `<div style="font-size:12px;font-weight:600;color:#64b5f6;margin-bottom:4px">${escapeHtml(item.senderName)}</div>`
+          : '';
+        let bodyHtml = '';
+        if (item.category === 'text') {
+          bodyHtml = `<div style="font-size:14px;color:var(--text);white-space:pre-wrap;word-break:break-word">${escapeHtml(item.text || item.name)}</div>`;
+        } else if (item.category === 'photos' || item.category === 'videos') {
+          bodyHtml = `
+            <div style="position:relative;border-radius:10px;overflow:hidden;background:#14171c;margin-bottom:${item.text ? '6px' : '0'}">
+              ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" style="width:100%;max-height:220px;object-fit:cover;display:block" />` : `<div style="padding:28px;text-align:center">${iconFor(item.category, 36)}</div>`}
+              ${item.category === 'videos' ? `<div class="tile-play">${icons.play(22)}</div>` : ''}
+            </div>
+            ${item.text ? `<div style="font-size:14px;color:var(--text);white-space:pre-wrap">${escapeHtml(item.text)}</div>` : ''}
+          `;
+        } else {
+          bodyHtml = `
+            <div style="display:flex;align-items:center;gap:8px;background:rgba(0,0,0,0.22);padding:8px;border-radius:8px">
+              <div>${iconFor(item.category, 26)}</div>
+              <div style="min-width:0;flex:1">
+                <div style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name)}</div>
+                <div style="font-size:11px;color:#b0bec5">${formatBytes(item.size)}${isZipCached ? ' • <span style="color:#81c784;font-weight:600">CACHED</span>' : ''}</div>
+              </div>
+            </div>
+            ${item.text ? `<div style="font-size:14px;color:var(--text);margin-top:6px">${escapeHtml(item.text)}</div>` : ''}
+          `;
+        }
         div.innerHTML = `
-          <div class="list-info">
-            <div style="font-size:14px;color:var(--text);white-space:pre-wrap;word-break:break-word">${escapeHtml(item.text || item.name)}</div>
-            <div class="list-sub">${dateStr}</div>
+          <div style="max-width:82%;min-width:140px;background:${bubbleBg};padding:9px 11px;border-radius:${item.isOutgoing ? '14px 14px 4px 14px' : '14px 14px 14px 4px'};cursor:pointer">
+            ${senderHtml}
+            ${bodyHtml}
+            <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:4px;font-size:10px;color:#b0bec5">
+              <button class="icon-btn list-fav-btn" style="padding:0;color:${isFav ? 'var(--gold)' : '#b0bec5'}">${isFav ? icons.star(14) : icons.starOutline(14)}</button>
+              <span>${timeStr}</span>
+            </div>
           </div>
-          <button class="icon-btn list-fav-btn" style="color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(20) : icons.starOutline(20)}</button>
         `;
       } else {
-        div.innerHTML = `
-          <div class="list-thumb">
-            ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" />` : iconFor(item.category, 26)}
-          </div>
-          <div class="list-info">
-            <div class="list-title">${escapeHtml(item.name)}</div>
-            <div class="list-sub">${item.category.toUpperCase()} • ${formatBytes(item.size)}${dateStr ? ` • ${dateStr}` : ''}${isZipCached ? ' • <span style="color:#81c784;font-weight:600">CACHED</span>' : ''}</div>
-          </div>
-          <button class="icon-btn list-fav-btn" style="color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(20) : icons.starOutline(20)}</button>
-        `;
+        div.className = `list-tile ${isSel ? 'selected' : ''}`;
+        if (item.category === 'text') {
+          div.innerHTML = `
+            <div class="list-info">
+              <div style="font-size:14px;color:var(--text);white-space:pre-wrap;word-break:break-word">${escapeHtml(item.text || item.name)}</div>
+              <div class="list-sub">${item.senderName ? `${escapeHtml(item.senderName)} • ` : ''}${dateStr}</div>
+            </div>
+            <button class="icon-btn list-fav-btn" style="color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(20) : icons.starOutline(20)}</button>
+          `;
+        } else {
+          div.innerHTML = `
+            <div class="list-thumb">
+              ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" />` : iconFor(item.category, 26)}
+            </div>
+            <div class="list-info">
+              <div class="list-title">${escapeHtml(item.name)}</div>
+              <div class="list-sub">${item.senderName ? `${escapeHtml(item.senderName)} • ` : ''}${item.category.toUpperCase()} • ${formatBytes(item.size)}${dateStr ? ` • ${dateStr}` : ''}${isZipCached ? ' • <span style="color:#81c784;font-weight:600">CACHED</span>' : ''}</div>
+            </div>
+            <button class="icon-btn list-fav-btn" style="color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(20) : icons.starOutline(20)}</button>
+          `;
+        }
       }
       div.querySelector('.list-fav-btn').onclick = (ev) => {
         ev.stopPropagation();
@@ -1195,9 +1250,10 @@ async function openZipEntryViewer(entryIdx) {
   const idx = ((entryIdx % len) + len) % len;
   zs.idx = idx;
   const f = zs.filteredEntries[idx];
-  const shortName = f.name.split('/').pop();
+  const entryName = f.filename || f.name;
+  const shortName = entryName.split('/').pop();
   const ext = (shortName.split('.').pop() || '').toLowerCase();
-  const cat = /^(jpe?g|png|gif|webp|bmp)$/.test(ext)
+  const cat = /^(jpe?g|png|gif|webp|bmp|heic)$/.test(ext)
     ? 'photos'
     : /^(mp4|mkv|avi|mov|webm|m4v)$/.test(ext)
       ? 'videos'
@@ -1213,11 +1269,18 @@ async function openZipEntryViewer(entryIdx) {
   el('viewerTop').style.pointerEvents = 'auto';
   el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Extracting from ZIP...</div></div>';
 
-  let entryUrl = zs.objectUrls.get(f.name);
+  let entryUrl = zs.objectUrls.get(entryName);
   if (!entryUrl) {
-    const blob = await f.async('blob');
-    entryUrl = URL.createObjectURL(blob);
-    zs.objectUrls.set(f.name, entryUrl);
+    try {
+      const blob = typeof f.getData === 'function'
+        ? await f.getData(new BlobWriter(), zs.password ? { password: zs.password } : undefined)
+        : await f.async('blob');
+      entryUrl = URL.createObjectURL(blob);
+      zs.objectUrls.set(entryName, entryUrl);
+    } catch (err) {
+      el('viewerBody').innerHTML = `<div style="color:#f2b8b5;padding:24px;text-align:center">Could not decrypt/extract entry: ${escapeHtml(err.message)}</div>`;
+      return;
+    }
   }
   if (state.zipSession !== zs || zs.idx !== idx) return;
 
@@ -1246,15 +1309,31 @@ async function openZipEntryViewer(entryIdx) {
   }
 }
 
-async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob = null, fromCache = false) {
+async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob = null, fromCache = false, password = null) {
   el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Opening ZIP archive...</div></div>';
   try {
-    const buf = preloadedBlob
-      ? await preloadedBlob.arrayBuffer()
-      : await (await fetch(zipUrl)).arrayBuffer();
-    const zip = await JSZip.loadAsync(buf);
-    const entries = Object.values(zip.files).filter((f) => !f.dir);
-    const zipSize = preloadedBlob ? preloadedBlob.size : buf.byteLength;
+    const zipBlob = preloadedBlob || await (await fetch(zipUrl)).blob();
+    const zipSize = zipBlob.size;
+    const reader = new ZipReader(new BlobReader(zipBlob), password ? { password } : undefined);
+    const allEntries = await reader.getEntries();
+    const entries = allEntries.filter((f) => !f.directory);
+    const hasEncrypted = entries.some((f) => f.encrypted);
+
+    if (hasEncrypted && !password) {
+      showWebZipPasswordPrompt(zipUrl, zipName, zipKey, zipBlob, fromCache, 'This ZIP archive is password-protected');
+      return;
+    }
+    if (hasEncrypted && password) {
+      const firstEnc = entries.find((f) => f.encrypted);
+      if (firstEnc) {
+        try {
+          await firstEnc.getData(new BlobWriter(), { password });
+        } catch (_) {
+          showWebZipPasswordPrompt(zipUrl, zipName, zipKey, zipBlob, fromCache, 'Incorrect password. Please try again.');
+          return;
+        }
+      }
+    }
 
     const wrap = document.createElement('div');
     wrap.style.cssText = 'width:100%;height:100%;overflow-y:auto;padding:74px 12px 24px;background:var(--surface)';
@@ -1280,6 +1359,7 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
     const zs = {
       zipName,
       zipKey,
+      password,
       entries,
       filteredEntries: entries,
       idx: -1,
@@ -1303,11 +1383,12 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
 
     const renderList = (q = '') => {
       listEl.innerHTML = '';
-      zs.filteredEntries = entries.filter((f) => !q || f.name.toLowerCase().includes(q.toLowerCase()));
+      zs.filteredEntries = entries.filter((f) => !q || (f.filename || '').toLowerCase().includes(q.toLowerCase()));
       zs.filteredEntries.forEach((f, entryIdx) => {
-        const shortName = f.name.split('/').pop();
+        const entryName = f.filename || '';
+        const shortName = entryName.split('/').pop();
         const ext = (shortName.split('.').pop() || '').toLowerCase();
-        const cat = /^(jpe?g|png|gif|webp|bmp)$/.test(ext)
+        const cat = /^(jpe?g|png|gif|webp|bmp|heic)$/.test(ext)
           ? 'photos'
           : /^(mp4|mkv|avi|mov|webm|m4v)$/.test(ext)
             ? 'videos'
@@ -1318,7 +1399,7 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
           <div class="list-thumb">${iconFor(cat, 24)}</div>
           <div class="list-info">
             <div class="list-title">${escapeHtml(shortName)}</div>
-            <div class="list-sub">${escapeHtml(f.name)}</div>
+            <div class="list-sub">${escapeHtml(entryName)}</div>
           </div>
         `;
         row.onclick = () => openZipEntryViewer(entryIdx);
@@ -1347,6 +1428,26 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
   } catch (err) {
     el('viewerBody').innerHTML = `<div style="color:#f2b8b5;padding:24px">Could not open ZIP: ${escapeHtml(err.message)}</div>`;
   }
+}
+
+function showWebZipPasswordPrompt(zipUrl, zipName, zipKey, zipBlob, fromCache, reason) {
+  el('viewerBody').innerHTML = `
+    <div style="width:320px;max-width:90vw;background:#1e1e26;padding:20px;border-radius:16px;text-align:center">
+      <div style="font-weight:700;font-size:17px;margin-bottom:6px">Password Protected Archive</div>
+      <div style="color:#f2b8b5;font-size:13px;margin-bottom:14px">${escapeHtml(reason)}</div>
+      <input id="webZipPwdInput" type="password" class="modal-search" placeholder="Enter archive password..." style="margin-bottom:12px" />
+      <div style="display:flex;gap:8px;justify-content:center">
+        <button id="webZipUnlockBtn" class="pill-btn" style="flex:1;justify-content:center">Unlock</button>
+      </div>
+    </div>
+  `;
+  const inp = document.getElementById('webZipPwdInput');
+  const btn = document.getElementById('webZipUnlockBtn');
+  btn.onclick = () => {
+    if (inp.value) renderWebZipBrowser(zipUrl, zipName, zipKey, zipBlob, fromCache, inp.value);
+  };
+  inp.onkeydown = (e) => { if (e.key === 'Enter' && inp.value) btn.click(); };
+  inp.focus();
 }
 
 function showViewerHud(text) {

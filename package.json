@@ -17,6 +17,7 @@
   },
   "homepage": "https://github.com/aternosbot90/collective-gallery-web#readme",
   "dependencies": {
+    "@zip.js/zip.js": "^2.27.0",
     "esbuild": "^0.28.2",
     "jszip": "^3.10.2",
     "telegram": "^2.26.22"
