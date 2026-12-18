@@ -616,7 +616,7 @@ async function captureVideoThumb(blobOrUrl) {
     const vid = document.createElement('video');
     vid.muted = true;
     vid.playsInline = true;
-    vid.preload = 'metadata';
+    vid.preload = 'auto';
     const cleanup = () => {
       if (isBlob) URL.revokeObjectURL(src);
       vid.remove();
@@ -762,7 +762,9 @@ function renderMedia() {
   }
   setBanner(null);
 
-  filtered.forEach((item, idx) => {
+  const displayItems = state.category === 'chat' ? [...filtered].reverse() : filtered;
+  displayItems.forEach((item) => {
+    const idx = state.category === 'chat' ? filtered.indexOf(item) : filtered.indexOf(item);
     const k = state.remoteMode ? item.id : item.key;
     const thumb = state.remoteMode
       ? (item.thumb_url || (item.category === 'photos' ? item.file_url : null))
@@ -881,6 +883,11 @@ function renderMedia() {
     };
     container.appendChild(div);
   });
+
+  if (state.category === 'chat') {
+    const c = el('content');
+    if (c) c.scrollTop = c.scrollHeight;
+  }
 }
 
 // ---------------- Service Worker Streaming with 4MB Read-Ahead Cache ----------------
@@ -2183,16 +2190,39 @@ el('viewerSlideshowBtn').onclick = () => {
     state.slideshowTimer = null;
     el('viewerSlideshowBtn').innerHTML = icons.slideshow;
     el('viewerSlideshowBtn').style.color = 'var(--text)';
+    showViewerHud('Slideshow paused');
   } else {
     el('viewerSlideshowBtn').innerHTML = icons.pause(22);
     el('viewerSlideshowBtn').style.color = 'var(--primary)';
+    showViewerHud('Slideshow started');
     state.slideshowTimer = setInterval(() => {
       if (state.zipSession && state.zipSession.idx >= 0) {
-        openZipEntryViewer(state.zipSession.idx + 1);
+        const zs = state.zipSession;
+        const len = zs.filteredEntries.length;
+        if (len > 1) {
+          let next = (zs.idx + 1) % len;
+          for (let step = 1; step <= len; step++) {
+            const cand = (zs.idx + step) % len;
+            const fn = (zs.filteredEntries[cand]?.filename || '').toLowerCase();
+            if (!isSupportedArchive(fn)) { next = cand; break; }
+          }
+          openZipEntryViewer(next);
+        }
         return;
       }
-      const len = getFilteredItems().length;
-      if (len) openViewer((state.viewerIdx + 1) % len);
+      const list = getFilteredItems();
+      const len = list.length;
+      if (len > 1) {
+        let next = (state.viewerIdx + 1) % len;
+        for (let step = 1; step <= len; step++) {
+          const cand = (state.viewerIdx + step) % len;
+          if (!isSupportedArchive(list[cand]?.name) && list[cand]?.category !== 'text') {
+            next = cand;
+            break;
+          }
+        }
+        openViewer(next);
+      }
     }, 3500);
   }
 };
