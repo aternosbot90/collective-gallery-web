@@ -1451,10 +1451,10 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
     const entries = opened.entries;
 
     const wrap = document.createElement('div');
-    wrap.style.cssText = 'width:100%;height:100%;overflow-y:auto;padding:74px 12px 24px;background:var(--surface)';
+    wrap.style.cssText = 'width:100%;height:100%;box-sizing:border-box;overflow-y:auto;padding:calc(64px + env(safe-area-inset-top)) 12px 24px;background:var(--surface)';
 
     const cacheBar = document.createElement('div');
-    cacheBar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;margin-bottom:10px;border-radius:10px;background:#1e2620;border:1px solid #2e4232;font-size:12px;color:#a5d6a7';
+    cacheBar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;margin-bottom:10px;border-radius:10px;background:#1e2620;border:1px solid #2e4232;font-size:12px;color:#a5d6a7';
     cacheBar.innerHTML = `
       <span>${fromCache ? 'Cached locally' : 'Saved to cache'} (${formatBytes(zipSize)}) • No re-download needed</span>
       ${zipKey ? `<button id="deleteZipCacheBtn" class="danger-btn" style="width:auto;padding:5px 10px;font-size:12px">Delete Cache</button>` : ''}

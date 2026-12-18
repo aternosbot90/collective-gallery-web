@@ -74,6 +74,7 @@ svg.m-icon {
   color: var(--text);
   width: 40px;
   height: 40px;
+  flex-shrink: 0;
   border-radius: 50%;
   cursor: pointer;
   display: inline-flex;
@@ -332,9 +333,18 @@ svg.m-icon {
   z-index: 10;
   transition: opacity 0.25s;
 }
-.viewer-meta { flex: 1; min-width: 0; }
-.viewer-title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.viewer-sub { font-size: 11px; color: #ccc; }
+.viewer-meta { flex: 1; min-width: 0; overflow: hidden; }
+.viewer-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer-sub { font-size: 11px; color: #ccc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 520px) {
+  .topbar-row { padding: 6px 6px; gap: 2px; }
+  .topbar-row .icon-btn, .viewer-top .icon-btn { width: 34px; height: 34px; }
+  .topbar-row .icon-btn svg, .viewer-top .icon-btn svg { width: 19px !important; height: 19px !important; }
+  .channel-btn { font-size: 15px; max-width: 42%; }
+  .viewer-top { gap: 2px; padding: 8px 6px; padding-top: calc(8px + env(safe-area-inset-top)); background: rgba(14,14,18,0.88); }
+  .pill-btn { padding: 6px 10px; font-size: 12px; }
+}
 
 .viewer-stage {
   position: relative;
