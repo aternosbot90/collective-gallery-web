@@ -836,25 +836,131 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-// ---------------- Viewer & ZIP ----------------
+// ---------------- Viewer, Download Queue & ZIP ----------------
 let activeDownloadToken = null;
+const downloadTasks = new Map(); // id -> { id, name, total, loaded, speedBps, status, paused, stopped }
 
-async function downloadMediaWithProgress(msg, totalSize, mime, onProgress, cancelToken) {
+function renderDownloadQueue() {
+  const btn = el('queueBtn');
+  if (btn) {
+    const activeCount = [...downloadTasks.values()].filter((t) => t.status === 'downloading' || t.status === 'paused').length;
+    const badge = activeCount > 0
+      ? `<span style="position:absolute;top:2px;right:2px;background:var(--primary);color:#1c1b1f;font-size:10px;font-weight:700;border-radius:10px;padding:0 5px;line-height:16px">${activeCount}</span>`
+      : '';
+    btn.innerHTML = `${icons.queue}${badge}`;
+  }
+
+  const listEl = el('queueList');
+  if (!listEl || el('queueModal').classList.contains('hidden')) return;
+  const tasks = [...downloadTasks.values()].reverse();
+  if (!tasks.length) {
+    listEl.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:12px">No active or recent downloads.</div>';
+    return;
+  }
+  listEl.innerHTML = '';
+  tasks.forEach((t) => {
+    const pct = t.total > 0 ? Math.min(100, Math.round((t.loaded / t.total) * 100)) : 0;
+    const spd = t.status === 'downloading' && t.speedBps > 0 ? ` • ${formatBytes(t.speedBps)}/s` : '';
+    const card = document.createElement('div');
+    card.className = 'modal-item';
+    card.style.cssText = 'flex-direction:column;align-items:stretch;gap:6px';
+    card.innerHTML = `
+      <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.name)}</div>
+      <div class="progress-wrap" style="max-width:100%;margin:0"><div class="progress-bar" style="width:${pct}%"></div></div>
+      <div style="font-size:11px;color:var(--muted)">${pct}% (${formatBytes(t.loaded)} / ${formatBytes(t.total)}) • ${t.status.toUpperCase()}${spd}</div>
+      ${(t.status === 'downloading' || t.status === 'paused') ? `
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="secondary-btn q-pause" style="width:auto;padding:4px 12px">${t.status === 'paused' ? 'Resume' : 'Pause'}</button>
+          <button class="danger-btn q-stop" style="width:auto;padding:4px 12px">Stop</button>
+        </div>
+      ` : ''}
+    `;
+    const pBtn = card.querySelector('.q-pause');
+    const sBtn = card.querySelector('.q-stop');
+    if (pBtn) {
+      pBtn.onclick = () => {
+        t.paused = !t.paused;
+        t.status = t.paused ? 'paused' : 'downloading';
+        if (t.paused) t.speedBps = 0;
+        renderDownloadQueue();
+      };
+    }
+    if (sBtn) {
+      sBtn.onclick = () => {
+        t.stopped = true;
+        t.paused = false;
+        t.status = 'stopped';
+        t.speedBps = 0;
+        renderDownloadQueue();
+      };
+    }
+    listEl.appendChild(card);
+  });
+}
+
+async function downloadMediaWithProgress(msg, totalSize, mime, onProgress, cancelToken, taskName = 'file') {
+  const taskId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const task = {
+    id: taskId,
+    name: taskName,
+    total: totalSize || 0,
+    loaded: 0,
+    speedBps: 0,
+    status: 'downloading',
+    paused: false,
+    stopped: false,
+  };
+  downloadTasks.set(taskId, task);
+  renderDownloadQueue();
+
   const chunks = [];
   let loaded = 0;
-  const t0 = performance.now();
-  for await (const chunk of state.client.iterDownload({
-    file: msg.media,
-    requestSize: 512 * 1024,
-  })) {
-    if (cancelToken?.cancelled) return null;
-    chunks.push(chunk);
-    loaded += chunk.length;
-    const elapsedSec = Math.max(0.05, (performance.now() - t0) / 1000);
-    if (onProgress) onProgress(loaded, totalSize || loaded, loaded / elapsedSec);
+  let lastT = performance.now();
+  let lastB = 0;
+  try {
+    for await (const chunk of state.client.iterDownload({
+      file: msg.media,
+      requestSize: 512 * 1024,
+    })) {
+      while (task.paused && !task.stopped && !cancelToken?.cancelled) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (cancelToken?.cancelled || task.stopped) {
+        task.status = 'stopped';
+        task.speedBps = 0;
+        renderDownloadQueue();
+        return null;
+      }
+      chunks.push(chunk);
+      loaded += chunk.length;
+      task.loaded = loaded;
+      if (totalSize > 0) task.total = totalSize;
+      const now = performance.now();
+      const dt = (now - lastT) / 1000;
+      if (dt >= 0.3) {
+        task.speedBps = (loaded - lastB) / dt;
+        lastT = now;
+        lastB = loaded;
+        renderDownloadQueue();
+      }
+      if (onProgress) onProgress(loaded, totalSize || loaded, task.speedBps);
+    }
+    if (cancelToken?.cancelled || task.stopped) {
+      task.status = 'stopped';
+      renderDownloadQueue();
+      return null;
+    }
+    task.status = 'done';
+    task.speedBps = 0;
+    task.total = Math.max(task.total, loaded);
+    task.loaded = task.total;
+    renderDownloadQueue();
+    return new Blob(chunks, { type: mime || 'application/octet-stream' });
+  } catch (err) {
+    task.status = 'stopped';
+    renderDownloadQueue();
+    throw err;
   }
-  if (cancelToken?.cancelled) return null;
-  return new Blob(chunks, { type: mime || 'application/octet-stream' });
 }
 
 async function getDownloadUrl(item, onProgress, cancelToken) {
@@ -894,13 +1000,13 @@ async function getDownloadUrl(item, onProgress, cancelToken) {
       const [chatIdStr, msgIdStr] = url.replace('tg://', '').split('/');
       const msgs = await state.client.getMessages(Number(chatIdStr), { ids: [Number(msgIdStr)] });
       if (!msgs?.[0] || cancelToken?.cancelled) return null;
-      const blob = await downloadMediaWithProgress(msgs[0], item.size, effectiveMime, onProgress, cancelToken);
+      const blob = await downloadMediaWithProgress(msgs[0], item.size, effectiveMime, onProgress, cancelToken, item.name);
       return blob ? URL.createObjectURL(blob) : null;
     }
     return url;
   }
 
-  const blob = await downloadMediaWithProgress(item.msg, item.size, effectiveMime, onProgress, cancelToken);
+  const blob = await downloadMediaWithProgress(item.msg, item.size, effectiveMime, onProgress, cancelToken, item.name);
   return blob ? URL.createObjectURL(blob) : null;
 }
 
@@ -939,7 +1045,7 @@ async function openViewer(idx) {
       ev.preventDefault();
       const blob = await downloadMediaWithProgress(item.msg, item.size, resolveVideoMime(item), (l, t, bps) => {
         setBanner(`Downloading ${Math.round((l / (t || 1)) * 100)}% (${formatBytes(bps)}/s)...`, true, (l / (t || 1)) * 100);
-      });
+      }, null, item.name);
       setBanner(null);
       if (blob) {
         const a = document.createElement('a');
@@ -1368,6 +1474,17 @@ el('viewToggleBtn').onclick = () => {
   el('viewToggleBtn').innerHTML = state.isListView ? icons.grid : icons.list;
   renderMedia();
 };
+el('queueBtn').onclick = () => {
+  el('queueModal').classList.remove('hidden');
+  renderDownloadQueue();
+};
+el('clearDoneQueueBtn').onclick = () => {
+  for (const [id, t] of downloadTasks.entries()) {
+    if (t.status === 'done' || t.status === 'stopped') downloadTasks.delete(id);
+  }
+  renderDownloadQueue();
+};
+
 el('refreshBtn').onclick = () => {
   if (state.remoteMode && state.remoteChannel) selectRemoteChannel(state.remoteChannel);
   else if (state.activeChannel) selectChannel(state.activeChannel);
@@ -1680,6 +1797,7 @@ el('searchToggleBtn').innerHTML = icons.search;
 el('viewToggleBtn').innerHTML = icons.list;
 el('zipTabBtn').innerHTML = icons.zip(22);
 el('uploadBtn').innerHTML = icons.upload;
+el('queueBtn').innerHTML = icons.queue;
 el('refreshBtn').innerHTML = icons.refresh;
 el('accountBtn').innerHTML = icons.account;
 el('cancelSelectBtn').innerHTML = icons.close;

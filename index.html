@@ -58,6 +58,7 @@
           <button id="zipTabBtn" class="icon-btn" title="Download Tab as ZIP"></button>
           <button id="uploadBtn" class="icon-btn hidden" title="Upload Files"></button>
           <input id="fileUploadInput" type="file" multiple class="hidden" />
+          <button id="queueBtn" class="icon-btn" title="Download Queue" style="position:relative"></button>
           <button id="refreshBtn" class="icon-btn" title="Refresh"></button>
           <button id="accountBtn" class="icon-btn" title="Account"></button>
         </div>
@@ -134,6 +135,18 @@
       </div>
       <input id="channelSearchInput" class="modal-search" type="search" placeholder="Search channel or group..." />
       <div id="channelList" class="modal-list"></div>
+    </div>
+  </div>
+
+  <!-- Download Queue Modal -->
+  <div id="queueModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Download Queue</h3>
+        <button class="close-btn" data-close="queueModal"></button>
+      </div>
+      <div id="queueList" class="modal-list"></div>
+      <button id="clearDoneQueueBtn" class="secondary-btn">Clear Completed</button>
     </div>
   </div>
 

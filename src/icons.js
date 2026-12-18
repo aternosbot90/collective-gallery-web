@@ -24,6 +24,7 @@ module.exports = {
   forward: svg('<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>'),
   rotate: svg('<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>'),
   hq: svg('<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 15V9"/><path d="M11 15V9"/><path d="M7 12h4"/><path d="M15 9h2a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-2V9z"/>'),
+  queue: svg('<path d="M12 3v12"/><polyline points="8 11 12 15 16 11"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
   play: (sz = 22) => svgFill('<polygon points="6 4 20 12 6 20 6 4"/>', sz),
   pause: (sz = 22) => svgFill('<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>', sz),
   slideshow: svg('<rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 16 12 10 15 10 9"/>'),
