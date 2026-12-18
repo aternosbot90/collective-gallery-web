@@ -2132,6 +2132,83 @@ el('viewerStage').addEventListener('touchend', (e) => {
   }
 }, { passive: true });
 
+async function shareFilesWeb(filesToShare) {
+  if (!filesToShare.length) return;
+  if (navigator.share && navigator.canShare && navigator.canShare({ files: filesToShare })) {
+    try {
+      await navigator.share({ files: filesToShare, title: filesToShare.length === 1 ? filesToShare[0].name : `${filesToShare.length} files` });
+      return;
+    } catch (e) {
+      if (e?.name === 'AbortError') return;
+    }
+  }
+  for (const f of filesToShare) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(f);
+    a.download = f.name;
+    a.click();
+  }
+  setBanner('Share sheet for files is supported on mobile browsers; downloaded instead.', false);
+  setTimeout(() => setBanner(null), 2600);
+}
+
+el('shareSelectedBtn').onclick = async () => {
+  const targets = getFilteredItems().filter((it) => state.selectedIds.has(state.remoteMode ? it.id : it.key));
+  if (!targets.length) return;
+  if (targets.every((t) => t.category === 'text')) {
+    const text = targets.map((t) => t.text || t.name).join('\n\n');
+    if (navigator.share) {
+      try { await navigator.share({ text }); return; } catch (_) {}
+    }
+    await navigator.clipboard?.writeText(text).catch(() => {});
+    setBanner('Text copied to clipboard.', false);
+    setTimeout(() => setBanner(null), 2000);
+    return;
+  }
+  setBanner(`Preparing ${targets.length} file(s) to share...`, true, 0);
+  const files = [];
+  for (let i = 0; i < targets.length; i++) {
+    const it = targets[i];
+    if (it.category === 'text') continue;
+    setBanner(`Preparing ${i + 1}/${targets.length}: ${it.name}...`, true, ((i + 1) / targets.length) * 100);
+    const url = await getDownloadUrl(it);
+    if (!url) continue;
+    const blob = await (await fetch(url)).blob();
+    files.push(new File([blob], it.name, { type: blob.type || it.mime || 'application/octet-stream' }));
+  }
+  setBanner(null);
+  await shareFilesWeb(files);
+  state.selectedIds.clear();
+  renderMedia();
+};
+
+el('viewerShareBtn').onclick = async () => {
+  if (state.zipSession && state.zipSession.idx >= 0) {
+    const f = state.zipSession.filteredEntries[state.zipSession.idx];
+    const shortName = (f?.filename || 'file').split('/').pop();
+    const href = el('viewerDownloadBtn').href;
+    if (href) {
+      const blob = await (await fetch(href)).blob();
+      await shareFilesWeb([new File([blob], shortName, { type: blob.type || 'application/octet-stream' })]);
+    }
+    return;
+  }
+  const item = getFilteredItems()[state.viewerIdx];
+  if (!item) return;
+  const href = el('viewerDownloadBtn').href;
+  let blob;
+  if (href && href.startsWith('blob:')) {
+    blob = await (await fetch(href)).blob();
+  } else {
+    setBanner(`Preparing ${item.name} to share...`, true, 0);
+    const url = await getDownloadUrl(item);
+    setBanner(null);
+    if (!url) return;
+    blob = await (await fetch(url)).blob();
+  }
+  await shareFilesWeb([new File([blob], item.name, { type: blob.type || item.mime || 'application/octet-stream' })]);
+};
+
 // Mount crisp SVG icons into static controls
 el('channelCaret').innerHTML = icons.caret;
 el('remoteBackBtn').innerHTML = icons.back;
@@ -2145,12 +2222,14 @@ el('accountBtn').innerHTML = icons.account;
 el('cancelSelectBtn').innerHTML = icons.close;
 el('selectAllBtn').innerHTML = icons.selectAll;
 el('zipSelectedBtn').innerHTML = `${icons.zip(18)} ZIP`;
+el('shareSelectedBtn').innerHTML = icons.share;
 el('forwardSelectedBtn').innerHTML = icons.forward;
 el('deleteSelectedBtn').innerHTML = icons.trash;
 el('viewerBackBtn').innerHTML = icons.back;
 el('viewerSlideshowBtn').innerHTML = icons.slideshow;
 el('viewerQualityBtn').innerHTML = icons.hq;
 el('viewerDownloadBtn').innerHTML = icons.download;
+el('viewerShareBtn').innerHTML = icons.share;
 el('viewerForwardBtn').innerHTML = icons.forward;
 el('viewerDeleteBtn').innerHTML = icons.trash;
 el('chatAttachBtn').innerHTML = icons.upload;
