@@ -1255,13 +1255,34 @@ async function openViewer(idx) {
     }
   }
 
-  // Direct instant chunk-buffered streaming for Telegram videos via Service Worker Range proxy
-  if (item.category === 'videos' && !state.remoteMode && (await ensureStreamWorker())) {
+  const isIosDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  // Direct instant chunk-buffered streaming for Telegram videos via Service Worker Range proxy (non-iOS, since iOS AVFoundation bypasses SW)
+  if (item.category === 'videos' && !state.remoteMode && !isIosDevice && (await ensureStreamWorker())) {
     streamMsgRegistry.set(item.key, item);
     const streamUrl = `/tg-stream/${encodeURIComponent(item.key)}?size=${item.size}&mime=${encodeURIComponent(resolveVideoMime(item))}`;
-    el('viewerBody').innerHTML = `<video id="activeVideo" src="${streamUrl}" autoplay playsinline preload="auto"></video>`;
+    el('viewerBody').innerHTML = `<video id="activeVideo" src="${streamUrl}" autoplay playsinline webkit-playsinline preload="auto"></video>`;
     const vid = el('activeVideo');
     el('videoControls').classList.remove('hidden');
+    el('videoBufferingBox').classList.remove('hidden');
+    el('videoBufferingText').textContent = 'Buffering video...';
+    let fallbackTriggered = false;
+    const triggerFallbackDl = () => {
+      if (fallbackTriggered || state.viewerIdx !== idx) return;
+      fallbackTriggered = true;
+      el('videoBufferingBox').classList.add('hidden');
+      el('videoControls').classList.add('hidden');
+      openViewerFallbackDownload(idx, item, k);
+    };
+    const metaTimer = setTimeout(() => {
+      if (vid.readyState < 1) triggerFallbackDl();
+    }, 8000);
+    vid.addEventListener('loadedmetadata', () => clearTimeout(metaTimer), { once: true });
+    vid.addEventListener('canplay', () => {
+      clearTimeout(metaTimer);
+      el('videoBufferingBox').classList.add('hidden');
+    });
+    vid.addEventListener('error', triggerFallbackDl, { once: true });
     wireTelegramVideoPlayer(vid, item);
     el('viewerDownloadBtn').onclick = async (ev) => {
       ev.preventDefault();
@@ -1278,6 +1299,14 @@ async function openViewer(idx) {
     };
     return;
   }
+
+  await openViewerFallbackDownload(idx, item, k);
+}
+
+async function openViewerFallbackDownload(idx, item, k) {
+  el('videoBufferingBox').classList.add('hidden');
+  el('videoControls').classList.add('hidden');
+  el('centerPlayBtn').classList.add('hidden');
 
   el('viewerBody').innerHTML = `
     <div style="text-align:center;width:300px;max-width:85vw">
