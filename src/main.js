@@ -38,6 +38,7 @@ const state = {
   remoteItems: [],
   viewerIdx: -1,
   zipSession: null,
+  zipStack: [],
   cachedZips: JSON.parse(localStorage.getItem('cg_cached_zips') || '{}'),
   slideshowTimer: null,
   relayTimer: null,
@@ -1119,6 +1120,7 @@ async function openViewer(idx) {
 
   state.viewerIdx = idx;
   state.zipSession = null;
+  state.zipStack = [];
   const item = filtered[idx];
   const k = state.remoteMode ? item.id : item.key;
 
@@ -1305,7 +1307,9 @@ async function openZipEntryViewer(entryIdx) {
     ? 'photos'
     : /^(mp4|mkv|avi|mov|webm|m4v)$/.test(ext)
       ? 'videos'
-      : 'files';
+      : isSupportedArchive(shortName)
+        ? 'archives'
+        : 'files';
 
   el('viewerTitle').textContent = shortName;
   el('viewerSub').textContent = `${idx + 1} / ${len} • Inside ${zs.zipName}`;
@@ -1315,7 +1319,19 @@ async function openZipEntryViewer(entryIdx) {
   el('viewerQualityBtn').classList.toggle('hidden', cat !== 'videos');
   el('viewerTop').style.opacity = '1';
   el('viewerTop').style.pointerEvents = 'auto';
-  el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Extracting from ZIP...</div></div>';
+  el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Extracting from archive...</div></div>';
+
+  if (cat === 'archives') {
+    try {
+      const nestedBlob = await f.getBlob();
+      if (state.zipSession !== zs || zs.idx !== idx) return;
+      state.zipStack.push(zs);
+      await renderWebZipBrowser(null, shortName, null, nestedBlob, false);
+    } catch (err) {
+      el('viewerBody').innerHTML = `<div style="color:#f2b8b5;padding:24px;text-align:center">Could not open nested archive: ${escapeHtml(err.message)}</div>`;
+    }
+    return;
+  }
 
   let entryUrl = zs.objectUrls.get(entryName);
   if (!entryUrl) {
@@ -1436,7 +1452,9 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
           ? 'photos'
           : /^(mp4|mkv|avi|mov|webm|m4v)$/.test(ext)
             ? 'videos'
-            : 'files';
+            : isSupportedArchive(shortName)
+              ? 'archives'
+              : 'files';
         const row = document.createElement('div');
         row.className = 'list-tile';
         row.innerHTML = `
@@ -2040,6 +2058,15 @@ document.querySelectorAll('.close-btn').forEach((b) => {
 el('viewerBackBtn').onclick = () => {
   if (state.zipSession && state.zipSession.idx >= 0) {
     state.zipSession.showList();
+    return;
+  }
+  if (state.zipStack && state.zipStack.length > 0) {
+    if (state.zipSession) {
+      for (const u of state.zipSession.objectUrls.values()) URL.revokeObjectURL(u);
+    }
+    const parent = state.zipStack.pop();
+    state.zipSession = parent;
+    parent.showList();
     return;
   }
   if (state.zipSession) {
