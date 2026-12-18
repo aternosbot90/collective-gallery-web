@@ -4,6 +4,7 @@ const { CustomFile } = require('telegram/client/uploads');
 const bigInt = require('big-integer');
 const JSZip = require('jszip');
 const { isSupportedArchive, openWebArchive } = require('./archives');
+const { canUseMseStreaming, streamMp4WithMse } = require('./iosStream');
 const icons = require('./icons');
 
 const APP_API_ID = 25987170;
@@ -1221,9 +1222,11 @@ async function getDownloadUrl(item, onProgress, cancelToken) {
   return blob ? URL.createObjectURL(blob) : null;
 }
 
+let activeMseCleanup = null;
 const inFlightDownloads = new Map();
 
 async function openViewer(idx) {
+  if (activeMseCleanup) { activeMseCleanup(); activeMseCleanup = null; }
   const filtered = getFilteredItems();
   if (idx < 0 || idx >= filtered.length) return;
   const myToken = { cancelled: false };
@@ -1259,6 +1262,50 @@ async function openViewer(idx) {
   }
 
   const isIosDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  // iOS Safari chunk-buffered streaming via ManagedMediaSource/MediaSource + MP4Box (since iOS AVFoundation bypasses Service Workers)
+  if (item.category === 'videos' && !state.remoteMode && isIosDevice && resolveVideoMime(item) === 'video/mp4' && canUseMseStreaming()) {
+    el('viewerBody').innerHTML = `<video id="activeVideo" playsinline webkit-playsinline muted autoplay preload="auto"></video>`;
+    const vid = el('activeVideo');
+    el('videoControls').classList.remove('hidden');
+    el('videoBufferingBox').classList.remove('hidden');
+    el('videoBufferingText').textContent = 'Buffering video...';
+    let fallbackTriggered = false;
+    const triggerIosFallback = () => {
+      if (fallbackTriggered || state.viewerIdx !== idx) return;
+      fallbackTriggered = true;
+      if (activeMseCleanup) { activeMseCleanup(); activeMseCleanup = null; }
+      el('videoBufferingBox').classList.add('hidden');
+      el('videoControls').classList.add('hidden');
+      openViewerFallbackDownload(idx, item, k);
+    };
+    wireTelegramVideoPlayer(vid, item);
+    activeMseCleanup = await streamMp4WithMse(
+      vid,
+      item,
+      fetchStreamBlock,
+      BLOCK_SIZE,
+      () => {
+        el('videoBufferingBox').classList.add('hidden');
+        vid.play().catch(() => {});
+      },
+      triggerIosFallback
+    );
+    el('viewerDownloadBtn').onclick = async (ev) => {
+      ev.preventDefault();
+      const blob = await downloadMediaWithProgress(item.msg, item.size, resolveVideoMime(item), (l, t, bps) => {
+        setBanner(`Downloading ${Math.round((l / (t || 1)) * 100)}% (${formatBytes(bps)}/s)...`, true, (l / (t || 1)) * 100);
+      }, null, item.name);
+      setBanner(null);
+      if (blob) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = item.name;
+        a.click();
+      }
+    };
+    return;
+  }
 
   // Direct instant chunk-buffered streaming for Telegram videos via Service Worker Range proxy (non-iOS, since iOS AVFoundation bypasses SW)
   if (item.category === 'videos' && !state.remoteMode && !isIosDevice && (await ensureStreamWorker())) {
@@ -1401,7 +1448,7 @@ async function openViewerFallbackDownload(idx, item, k) {
       el('zoomImg').style.transform = zoomed ? 'scale(2.2)' : 'scale(1)';
     };
   } else if (item.category === 'videos') {
-    el('viewerBody').innerHTML = `<video id="activeVideo" src="${url}" autoplay playsinline preload="auto"></video>`;
+    el('viewerBody').innerHTML = `<video id="activeVideo" src="${url}" autoplay playsinline webkit-playsinline preload="auto"></video>`;
     const vid = el('activeVideo');
     vid.onerror = () => {
       el('videoControls').classList.add('hidden');
@@ -2243,6 +2290,7 @@ document.querySelectorAll('.close-btn').forEach((b) => {
 });
 
 el('viewerBackBtn').onclick = () => {
+  if (activeMseCleanup) { activeMseCleanup(); activeMseCleanup = null; }
   if (state.zipSession && state.zipSession.idx >= 0) {
     state.zipSession.showList();
     return;
