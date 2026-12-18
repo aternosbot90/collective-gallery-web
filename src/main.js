@@ -1310,12 +1310,24 @@ async function openZipEntryViewer(entryIdx) {
 async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob = null, fromCache = false, password = null) {
   el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Opening archive...</div></div>';
   try {
+    const savedPwds = JSON.parse(localStorage.getItem('cg_archive_passwords') || '{}');
+    const effectivePwd = password !== null ? password : ((zipKey && savedPwds[zipKey]) || savedPwds[zipName] || null);
     const zipBlob = preloadedBlob || await (await fetch(zipUrl)).blob();
     const zipSize = zipBlob.size;
-    const opened = await openWebArchive(zipBlob, zipName, password);
+    const opened = await openWebArchive(zipBlob, zipName, effectivePwd);
     if (opened.status === 'password') {
+      if (effectivePwd) {
+        if (zipKey) delete savedPwds[zipKey];
+        delete savedPwds[zipName];
+        localStorage.setItem('cg_archive_passwords', JSON.stringify(savedPwds));
+      }
       showWebZipPasswordPrompt(zipUrl, zipName, zipKey, zipBlob, fromCache, opened.reason);
       return;
+    }
+    if (effectivePwd) {
+      if (zipKey) savedPwds[zipKey] = effectivePwd;
+      savedPwds[zipName] = effectivePwd;
+      localStorage.setItem('cg_archive_passwords', JSON.stringify(savedPwds));
     }
     const entries = opened.entries;
 
