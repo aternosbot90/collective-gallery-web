@@ -339,10 +339,11 @@ svg.m-icon {
 
 @media (max-width: 520px) {
   .topbar-row { padding: 6px 6px; gap: 2px; }
-  .topbar-row .icon-btn, .viewer-top .icon-btn { width: 34px; height: 34px; }
-  .topbar-row .icon-btn svg, .viewer-top .icon-btn svg { width: 19px !important; height: 19px !important; }
+  .topbar-row .icon-btn { width: 34px; height: 34px; }
+  .viewer-top .icon-btn { width: 30px; height: 30px; }
+  .topbar-row .icon-btn svg, .viewer-top .icon-btn svg { width: 18px !important; height: 18px !important; }
   .channel-btn { font-size: 15px; max-width: 42%; }
-  .viewer-top { gap: 2px; padding: 8px 6px; padding-top: calc(8px + env(safe-area-inset-top)); background: rgba(14,14,18,0.88); }
+  .viewer-top { gap: 1px; padding: 8px 4px; padding-top: calc(8px + env(safe-area-inset-top)); background: rgba(14,14,18,0.88); }
   .pill-btn { padding: 6px 10px; font-size: 12px; }
 }
 

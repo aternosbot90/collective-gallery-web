@@ -19,16 +19,16 @@ async function handleStreamRequest(request, url) {
 
   const rangeHeader = request.headers.get('range');
   let start = 0;
-  let end = totalSize > 0 ? Math.min(totalSize - 1, 512 * 1024 - 1) : 512 * 1024 - 1;
+  let end = totalSize > 0 ? Math.min(totalSize - 1, 1024 * 1024 - 1) : 1024 * 1024 - 1;
 
   if (rangeHeader) {
     const m = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
     if (m) {
       start = Number(m[1]);
       if (m[2]) {
-        end = Math.min(Number(m[2]), start + 1024 * 1024 - 1);
+        end = Math.min(Number(m[2]), start + 2 * 1024 * 1024 - 1);
       } else {
-        end = totalSize > 0 ? Math.min(totalSize - 1, start + 512 * 1024 - 1) : start + 512 * 1024 - 1;
+        end = totalSize > 0 ? Math.min(totalSize - 1, start + 1024 * 1024 - 1) : start + 1024 * 1024 - 1;
       }
     }
   }
@@ -37,8 +37,11 @@ async function handleStreamRequest(request, url) {
     return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${totalSize}` } });
   }
 
-  const allClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  const client = allClients[0];
+  let client = event.clientId ? await self.clients.get(event.clientId) : null;
+  if (!client) {
+    const allClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    client = allClients[0];
+  }
   if (!client) {
     return new Response('No active window', { status: 503 });
   }

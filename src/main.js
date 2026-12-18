@@ -890,16 +890,36 @@ function renderMedia() {
   }
 }
 
-// ---------------- Service Worker Streaming with 4MB Read-Ahead Cache ----------------
-const BLOCK_SIZE = 512 * 1024;
+// ---------------- Service Worker Streaming with 6MB Parallel Read-Ahead Cache ----------------
+const BLOCK_SIZE = 1024 * 1024;
 const streamBlockCache = new Map(); // "key:blockIdx" -> Promise<Uint8Array>
+const streamMsgRegistry = new Map(); // key -> { msg, size }
+
+async function ensureStreamWorker() {
+  if (!('serviceWorker' in navigator)) return false;
+  if (navigator.serviceWorker.controller) return true;
+  try {
+    await navigator.serviceWorker.ready;
+    if (navigator.serviceWorker.controller) return true;
+    await new Promise((resolve) => {
+      const t = setTimeout(resolve, 1500);
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        clearTimeout(t);
+        resolve();
+      }, { once: true });
+    });
+    return !!navigator.serviceWorker.controller;
+  } catch (_) {
+    return false;
+  }
+}
 
 function fetchStreamBlock(item, blockIdx) {
   const cacheKey = `${item.key}:${blockIdx}`;
   if (streamBlockCache.has(cacheKey)) return streamBlockCache.get(cacheKey);
 
-  // Evict oldest if > 64 blocks (~32 MB)
-  if (streamBlockCache.size > 64) {
+  // Evict oldest if > 48 blocks (~48 MB)
+  if (streamBlockCache.size > 48) {
     const firstKey = streamBlockCache.keys().next().value;
     streamBlockCache.delete(firstKey);
   }
@@ -913,7 +933,7 @@ function fetchStreamBlock(item, blockIdx) {
       file: item.msg.media,
       offset: bigInt(offset),
       limit: BLOCK_SIZE,
-      requestSize: BLOCK_SIZE,
+      requestSize: 512 * 1024,
     })) {
       chunks.push(chunk);
       got += chunk.length;
@@ -951,7 +971,7 @@ if ('serviceWorker' in navigator) {
     const port = event.ports[0];
     const { key, start, end } = event.data;
     try {
-      const item = state.items.find((x) => x.key === key);
+      const item = state.items.find((x) => x.key === key) || streamMsgRegistry.get(key);
       if (!item || !state.client) {
         port.postMessage({ error: 'Item not found' });
         return;
@@ -963,9 +983,9 @@ if ('serviceWorker' in navigator) {
         Array.from({ length: lastBlock - firstBlock + 1 }, (_, i) => fetchStreamBlock(item, firstBlock + i))
       );
 
-      // Prefetch next 4 MB (8 blocks) in background for zero-stutter playback
-      const maxBlocks = item.size > 0 ? Math.ceil(item.size / BLOCK_SIZE) : lastBlock + 9;
-      for (let b = lastBlock + 1; b <= Math.min(maxBlocks - 1, lastBlock + 8); b++) {
+      // Prefetch next 6 MB (6 blocks) in parallel for fast buffer & zero-stutter playback
+      const maxBlocks = item.size > 0 ? Math.ceil(item.size / BLOCK_SIZE) : lastBlock + 7;
+      for (let b = lastBlock + 1; b <= Math.min(maxBlocks - 1, lastBlock + 6); b++) {
         fetchStreamBlock(item, b).catch(() => {});
       }
 
@@ -1189,6 +1209,7 @@ async function openViewer(idx) {
   el('centerPlayBtn').classList.add('hidden');
   el('videoBufferingBox').classList.add('hidden');
   el('viewerQualityBtn').classList.toggle('hidden', item.category !== 'videos');
+  el('viewerSlideshowBtn').classList.toggle('hidden', item.category === 'videos');
   el('viewerTop').style.opacity = '1';
   el('viewerTop').style.pointerEvents = 'auto';
 
@@ -1201,10 +1222,11 @@ async function openViewer(idx) {
     }
   }
 
-  // Direct instant streaming for local Telegram videos via Service Worker Range proxy
-  if (item.category === 'videos' && !state.remoteMode && (navigator.serviceWorker?.controller || swReady)) {
+  // Direct instant chunk-buffered streaming for Telegram videos via Service Worker Range proxy
+  if (item.category === 'videos' && !state.remoteMode && (await ensureStreamWorker())) {
+    streamMsgRegistry.set(item.key, item);
     const streamUrl = `/tg-stream/${encodeURIComponent(item.key)}?size=${item.size}&mime=${encodeURIComponent(resolveVideoMime(item))}`;
-    el('viewerBody').innerHTML = `<video id="activeVideo" src="${streamUrl}" autoplay playsinline preload="metadata"></video>`;
+    el('viewerBody').innerHTML = `<video id="activeVideo" src="${streamUrl}" autoplay playsinline preload="auto"></video>`;
     const vid = el('activeVideo');
     el('videoControls').classList.remove('hidden');
     wireTelegramVideoPlayer(vid, item);
