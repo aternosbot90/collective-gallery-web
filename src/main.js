@@ -609,6 +609,49 @@ function pumpThumbQueue() {
   }
 }
 
+async function captureVideoThumb(blobOrUrl) {
+  return new Promise((resolve) => {
+    const isBlob = typeof blobOrUrl !== 'string';
+    const src = isBlob ? URL.createObjectURL(blobOrUrl) : blobOrUrl;
+    const vid = document.createElement('video');
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = 'metadata';
+    const cleanup = () => {
+      if (isBlob) URL.revokeObjectURL(src);
+      vid.remove();
+    };
+    const timer = setTimeout(() => { cleanup(); resolve(null); }, 8000);
+    vid.onloadedmetadata = () => {
+      vid.currentTime = Math.min(0.4, (vid.duration || 1) * 0.1);
+    };
+    vid.onseeked = () => {
+      clearTimeout(timer);
+      try {
+        const vw = vid.videoWidth || 320;
+        const vh = vid.videoHeight || 240;
+        const scale = Math.min(320 / vw, 320 / vh, 1);
+        const tw = Math.max(1, Math.round(vw * scale));
+        const th = Math.max(1, Math.round(vh * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = tw;
+        canvas.height = th;
+        canvas.getContext('2d').drawImage(vid, 0, 0, tw, th);
+        canvas.toBlob(async (b) => {
+          const thumbBuf = b ? Buffer.from(await b.arrayBuffer()) : null;
+          cleanup();
+          resolve(thumbBuf ? { thumbBuf, duration: Math.round(vid.duration || 0), width: vw, height: vh } : null);
+        }, 'image/jpeg', 0.8);
+      } catch (_) {
+        cleanup();
+        resolve(null);
+      }
+    };
+    vid.onerror = () => { clearTimeout(timer); cleanup(); resolve(null); };
+    vid.src = src;
+  });
+}
+
 async function downloadThumbBuffer(item) {
   if (item.msg.media instanceof Api.MessageMediaPhoto && item.msg.media.photo) {
     const sizes = (item.msg.media.photo.sizes || []).filter((s) => !(s instanceof Api.PhotoStrippedSize));
@@ -621,6 +664,11 @@ async function downloadThumbBuffer(item) {
     const thumbs = (item.msg.media.document.thumbs || []).filter((s) => !(s instanceof Api.PhotoStrippedSize));
     if (thumbs.length) {
       return await state.client.downloadMedia(item.msg, { thumb: thumbs[0] });
+    }
+    if (item.category === 'videos' && (navigator.serviceWorker?.controller || swReady)) {
+      const streamUrl = `/tg-stream/${encodeURIComponent(item.key)}?size=${item.size}&mime=${encodeURIComponent(resolveVideoMime(item))}`;
+      const cap = await captureVideoThumb(streamUrl);
+      if (cap?.thumbBuf) return cap.thumbBuf;
     }
   }
   return null;
@@ -1424,6 +1472,7 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
       filteredEntries: entries,
       idx: -1,
       objectUrls: new Map(),
+      thumbUrls: new Map(),
       showList: () => {
         zs.idx = -1;
         if (state.slideshowTimer) { clearInterval(state.slideshowTimer); state.slideshowTimer = null; }
@@ -1441,8 +1490,19 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
     };
     state.zipSession = zs;
 
+    const zipThumbQueue = [];
+    let zipThumbActive = 0;
+    const pumpZipThumbs = () => {
+      while (zipThumbActive < 2 && zipThumbQueue.length > 0) {
+        const job = zipThumbQueue.shift();
+        zipThumbActive++;
+        job().finally(() => { zipThumbActive--; pumpZipThumbs(); });
+      }
+    };
+
     const renderList = (q = '') => {
       listEl.innerHTML = '';
+      zipThumbQueue.length = 0;
       zs.filteredEntries = entries.filter((f) => !q || (f.filename || '').toLowerCase().includes(q.toLowerCase()));
       zs.filteredEntries.forEach((f, entryIdx) => {
         const entryName = f.filename || '';
@@ -1457,8 +1517,9 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
               : 'files';
         const row = document.createElement('div');
         row.className = 'list-tile';
+        const cachedThumb = zs.thumbUrls.get(entryName) || (cat === 'photos' ? zs.objectUrls.get(entryName) : null);
         row.innerHTML = `
-          <div class="list-thumb">${iconFor(cat, 24)}</div>
+          <div class="list-thumb" style="position:relative">${cachedThumb ? `<img src="${cachedThumb}" loading="lazy" />${cat === 'videos' ? `<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.3)">${icons.play(16)}</div>` : ''}` : iconFor(cat, 24)}</div>
           <div class="list-info">
             <div class="list-title">${escapeHtml(shortName)}</div>
             <div class="list-sub">${escapeHtml(entryName)}</div>
@@ -1466,7 +1527,35 @@ async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob
         `;
         row.onclick = () => openZipEntryViewer(entryIdx);
         listEl.appendChild(row);
+
+        if (!cachedThumb && (cat === 'photos' || cat === 'videos')) {
+          zipThumbQueue.push(async () => {
+            if (state.zipSession !== zs) return;
+            try {
+              let entryUrl = zs.objectUrls.get(entryName);
+              if (!entryUrl) {
+                const blob = await f.getBlob();
+                entryUrl = URL.createObjectURL(blob);
+                zs.objectUrls.set(entryName, entryUrl);
+              }
+              let tUrl = entryUrl;
+              if (cat === 'videos') {
+                const cap = await captureVideoThumb(entryUrl);
+                if (!cap?.thumbBuf) return;
+                tUrl = URL.createObjectURL(new Blob([cap.thumbBuf], { type: 'image/jpeg' }));
+                zs.thumbUrls.set(entryName, tUrl);
+              } else {
+                zs.thumbUrls.set(entryName, tUrl);
+              }
+              const box = row.querySelector('.list-thumb');
+              if (box) {
+                box.innerHTML = `<img src="${tUrl}" loading="lazy" />${cat === 'videos' ? `<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.3)">${icons.play(16)}</div>` : ''}`;
+              }
+            } catch (_) {}
+          });
+        }
       });
+      pumpZipThumbs();
     };
 
     search.oninput = (e) => renderList(e.target.value);
@@ -2018,11 +2107,20 @@ el('fileUploadInput').onchange = async (ev) => {
     try {
       const buf = Buffer.from(await f.arrayBuffer());
       const ext = (f.name.split('.').pop() || '').toLowerCase();
-      const isMedia = /^(jpe?g|png|webp|mp4|mov|m4v)$/.test(ext);
-      await state.client.sendFile(state.activeChannel.entity, {
+      const isVideo = /^(mp4|mov|m4v|webm)$/.test(ext);
+      const isMedia = /^(jpe?g|png|webp)$/.test(ext) || isVideo;
+      let sendOpts = {
         file: new CustomFile(f.name, f.size, '', buf),
         forceDocument: !isMedia,
-      });
+      };
+      if (isVideo) {
+        const cap = await captureVideoThumb(f);
+        if (cap?.thumbBuf) {
+          sendOpts.thumb = new CustomFile('thumb.jpg', cap.thumbBuf.length, '', cap.thumbBuf);
+          sendOpts.attributes = [new Api.DocumentAttributeVideo({ duration: cap.duration, w: cap.width, h: cap.height, supportsStreaming: true })];
+        }
+      }
+      await state.client.sendFile(state.activeChannel.entity, sendOpts);
     } catch (err) {
       alert(`Failed to upload ${f.name}: ${err.message}`);
     }
