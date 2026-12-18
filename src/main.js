@@ -965,7 +965,7 @@ function fetchStreamBlock(item, blockIdx) {
     for await (const chunk of state.client.iterDownload({
       file: item.msg.media,
       offset: bigInt(offset),
-      limit: BLOCK_SIZE,
+      limit: Math.max(1, Math.ceil(BLOCK_SIZE / (512 * 1024))),
       requestSize: 512 * 1024,
     })) {
       chunks.push(chunk);
