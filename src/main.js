@@ -617,19 +617,23 @@ async function captureVideoThumb(blobOrUrl) {
     vid.muted = true;
     vid.playsInline = true;
     vid.preload = 'auto';
+    let settled = false;
     const cleanup = () => {
       if (isBlob) URL.revokeObjectURL(src);
       vid.remove();
     };
-    const timer = setTimeout(() => { cleanup(); resolve(null); }, 8000);
-    vid.onloadedmetadata = () => {
-      vid.currentTime = Math.min(0.4, (vid.duration || 1) * 0.1);
-    };
-    vid.onseeked = () => {
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      cleanup();
+      resolve(val);
+    };
+    const drawFrame = () => {
       try {
         const vw = vid.videoWidth || 320;
         const vh = vid.videoHeight || 240;
+        if (!vw || !vh) return;
         const scale = Math.min(320 / vw, 320 / vh, 1);
         const tw = Math.max(1, Math.round(vw * scale));
         const th = Math.max(1, Math.round(vh * scale));
@@ -639,18 +643,26 @@ async function captureVideoThumb(blobOrUrl) {
         canvas.getContext('2d').drawImage(vid, 0, 0, tw, th);
         canvas.toBlob(async (b) => {
           const thumbBuf = b ? Buffer.from(await b.arrayBuffer()) : null;
-          cleanup();
-          resolve(thumbBuf ? { thumbBuf, duration: Math.round(vid.duration || 0), width: vw, height: vh } : null);
+          finish(thumbBuf ? { thumbBuf, duration: Math.round(vid.duration || 0), width: vw, height: vh } : null);
         }, 'image/jpeg', 0.8);
       } catch (_) {
-        cleanup();
-        resolve(null);
+        finish(null);
       }
     };
-    vid.onerror = () => { clearTimeout(timer); cleanup(); resolve(null); };
+    const timer = setTimeout(() => finish(null), 15000);
+    vid.onloadedmetadata = () => {
+      try { vid.currentTime = Math.min(0.3, (vid.duration || 1) * 0.1); } catch (_) {}
+    };
+    vid.onseeked = drawFrame;
+    vid.onloadeddata = () => {
+      setTimeout(() => { if (!settled && vid.readyState >= 2) drawFrame(); }, 600);
+    };
+    vid.onerror = () => finish(null);
     vid.src = src;
   });
 }
+
+const VTHUMB_CACHE_NAME = 'cg-vthumb-cache-v1';
 
 async function downloadThumbBuffer(item) {
   if (item.msg.media instanceof Api.MessageMediaPhoto && item.msg.media.photo) {
@@ -665,10 +677,28 @@ async function downloadThumbBuffer(item) {
     if (thumbs.length) {
       return await state.client.downloadMedia(item.msg, { thumb: thumbs[0] });
     }
-    if (item.category === 'videos' && (navigator.serviceWorker?.controller || swReady)) {
-      const streamUrl = `/tg-stream/${encodeURIComponent(item.key)}?size=${item.size}&mime=${encodeURIComponent(resolveVideoMime(item))}`;
-      const cap = await captureVideoThumb(streamUrl);
-      if (cap?.thumbBuf) return cap.thumbBuf;
+    if (item.category === 'videos') {
+      try {
+        if ('caches' in window) {
+          const c = await caches.open(VTHUMB_CACHE_NAME);
+          const hit = await c.match(`/cg-vthumb/${encodeURIComponent(item.key)}`);
+          if (hit) return Buffer.from(await hit.arrayBuffer());
+        }
+      } catch (_) {}
+      if (await ensureStreamWorker()) {
+        streamMsgRegistry.set(item.key, item);
+        const streamUrl = `/tg-stream/${encodeURIComponent(item.key)}?size=${item.size}&mime=${encodeURIComponent(resolveVideoMime(item))}`;
+        const cap = await captureVideoThumb(streamUrl);
+        if (cap?.thumbBuf) {
+          try {
+            if ('caches' in window) {
+              const c = await caches.open(VTHUMB_CACHE_NAME);
+              await c.put(`/cg-vthumb/${encodeURIComponent(item.key)}`, new Response(cap.thumbBuf, { headers: { 'Content-Type': 'image/jpeg' } }));
+            }
+          } catch (_) {}
+          return cap.thumbBuf;
+        }
+      }
     }
   }
   return null;
@@ -686,6 +716,9 @@ async function loadThumb(item) {
         if (tile.classList.contains('list-tile')) {
           const box = tile.querySelector('.list-thumb');
           if (box) box.innerHTML = `<img src="${url}" loading="lazy" />`;
+        } else if (tile.querySelector('.chat-media-box')) {
+          const box = tile.querySelector('.chat-media-box');
+          box.innerHTML = `<img data-key="${item.key}" src="${url}" loading="lazy" style="width:100%;max-height:220px;object-fit:cover;display:block" />${item.category === 'videos' ? `<div class="tile-play">${icons.play(22)}</div>` : ''}`;
         } else {
           const existingImg = tile.querySelector('img');
           if (existingImg) {
@@ -791,7 +824,7 @@ function renderMedia() {
           bodyHtml = `<div style="font-size:14px;color:var(--text);white-space:pre-wrap;word-break:break-word">${escapeHtml(item.text || item.name)}</div>`;
         } else if (item.category === 'photos' || item.category === 'videos') {
           bodyHtml = `
-            <div style="position:relative;border-radius:10px;overflow:hidden;background:#14171c;margin-bottom:${item.text ? '6px' : '0'}">
+            <div class="chat-media-box" style="position:relative;border-radius:10px;overflow:hidden;background:#14171c;margin-bottom:${item.text ? '6px' : '0'}">
               ${thumb ? `<img data-key="${k}" src="${thumb}" loading="lazy" style="width:100%;max-height:220px;object-fit:cover;display:block" />` : `<div style="padding:28px;text-align:center">${iconFor(item.category, 36)}</div>`}
               ${item.category === 'videos' ? `<div class="tile-play">${icons.play(22)}</div>` : ''}
             </div>
