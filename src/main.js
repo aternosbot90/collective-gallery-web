@@ -36,9 +36,51 @@ const state = {
   remoteChannel: null,
   remoteItems: [],
   viewerIdx: -1,
+  zipSession: null,
+  cachedZips: JSON.parse(localStorage.getItem('cg_cached_zips') || '{}'),
   slideshowTimer: null,
   relayTimer: null,
 };
+
+const ZIP_CACHE_NAME = 'cg-zip-cache-v1';
+
+async function getCachedZipBlob(zipKey) {
+  if (!('caches' in window)) return null;
+  try {
+    const cache = await caches.open(ZIP_CACHE_NAME);
+    const resp = await cache.match(`/cg-zip-cache/${encodeURIComponent(zipKey)}`);
+    return resp ? await resp.blob() : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function saveZipToCache(zipKey, name, blob) {
+  if (!blob) return;
+  try {
+    if ('caches' in window) {
+      const cache = await caches.open(ZIP_CACHE_NAME);
+      await cache.put(`/cg-zip-cache/${encodeURIComponent(zipKey)}`, new Response(blob, {
+        headers: { 'Content-Type': 'application/zip' },
+      }));
+    }
+    state.cachedZips[zipKey] = { name, size: blob.size, cachedAt: Date.now() };
+    localStorage.setItem('cg_cached_zips', JSON.stringify(state.cachedZips));
+    renderMedia();
+  } catch (_) {}
+}
+
+async function deleteCachedZip(zipKey) {
+  try {
+    if ('caches' in window) {
+      const cache = await caches.open(ZIP_CACHE_NAME);
+      await cache.delete(`/cg-zip-cache/${encodeURIComponent(zipKey)}`);
+    }
+    delete state.cachedZips[zipKey];
+    localStorage.setItem('cg_cached_zips', JSON.stringify(state.cachedZips));
+    renderMedia();
+  } catch (_) {}
+}
 
 let authResolvers = {};
 
@@ -666,6 +708,7 @@ function renderMedia() {
       : state.thumbUrls.get(k);
     const isSel = state.selectedIds.has(k);
     const isFav = state.favorites.has(k);
+    const isZipCached = item.name?.toLowerCase().endsWith('.zip') && !!state.cachedZips[k];
     const dateMs = state.remoteMode ? item.date_ms : item.dateMs;
     const dateStr = dateMs ? new Date(dateMs).toLocaleDateString(undefined, { day: '2-digit', month: 'short' }) : '';
 
@@ -688,7 +731,7 @@ function renderMedia() {
           </div>
           <div class="list-info">
             <div class="list-title">${escapeHtml(item.name)}</div>
-            <div class="list-sub">${item.category.toUpperCase()} • ${formatBytes(item.size)}${dateStr ? ` • ${dateStr}` : ''}</div>
+            <div class="list-sub">${item.category.toUpperCase()} • ${formatBytes(item.size)}${dateStr ? ` • ${dateStr}` : ''}${isZipCached ? ' • <span style="color:#81c784;font-weight:600">CACHED</span>' : ''}</div>
           </div>
           <button class="icon-btn list-fav-btn" style="color:${isFav ? 'var(--gold)' : 'var(--muted)'}">${isFav ? icons.star(20) : icons.starOutline(20)}</button>
         `;
@@ -707,6 +750,7 @@ function renderMedia() {
         ${item.category === 'videos' ? `<div class="tile-play">${icons.play(20)}</div>` : ''}
         ${isFav ? `<div class="tile-fav">${icons.star(18)}</div>` : ''}
         ${isSel ? `<div class="tile-check">${icons.checkCircle}</div>` : ''}
+        ${isZipCached ? `<div class="tile-badge" style="left:4px;right:auto;background:#81c784;color:#0e2a16;font-weight:600">Cached</div>` : ''}
         ${item.size && item.category !== 'photos' ? `<div class="tile-badge">${formatBytes(item.size)}</div>` : ''}
       `;
     }
@@ -1018,6 +1062,7 @@ async function openViewer(idx) {
   activeDownloadToken = myToken;
 
   state.viewerIdx = idx;
+  state.zipSession = null;
   const item = filtered[idx];
   const k = state.remoteMode ? item.id : item.key;
 
@@ -1033,6 +1078,15 @@ async function openViewer(idx) {
   el('viewerQualityBtn').classList.toggle('hidden', item.category !== 'videos');
   el('viewerTop').style.opacity = '1';
   el('viewerTop').style.pointerEvents = 'auto';
+
+  if (item.name.toLowerCase().endsWith('.zip')) {
+    const cachedBlob = await getCachedZipBlob(k);
+    if (myToken.cancelled || state.viewerIdx !== idx) return;
+    if (cachedBlob) {
+      await renderWebZipBrowser(null, item.name, k, cachedBlob, true);
+      return;
+    }
+  }
 
   // Direct instant streaming for local Telegram videos via Service Worker Range proxy
   if (item.category === 'videos' && !state.remoteMode && (navigator.serviceWorker?.controller || swReady)) {
@@ -1118,7 +1172,10 @@ async function openViewer(idx) {
     el('videoControls').classList.remove('hidden');
     wireTelegramVideoPlayer(vid);
   } else if (item.name.toLowerCase().endsWith('.zip')) {
-    await renderWebZipBrowser(url, item.name);
+    const resp = await fetch(url);
+    const zipBlob = await resp.blob();
+    await saveZipToCache(k, item.name, zipBlob);
+    await renderWebZipBrowser(url, item.name, k, zipBlob, false);
   } else {
     el('viewerBody').innerHTML = `
       <div style="text-align:center;padding:24px">
@@ -1131,16 +1188,84 @@ async function openViewer(idx) {
   }
 }
 
-async function renderWebZipBrowser(zipUrl, zipName) {
+async function openZipEntryViewer(entryIdx) {
+  const zs = state.zipSession;
+  if (!zs || !zs.filteredEntries.length) return;
+  const len = zs.filteredEntries.length;
+  const idx = ((entryIdx % len) + len) % len;
+  zs.idx = idx;
+  const f = zs.filteredEntries[idx];
+  const shortName = f.name.split('/').pop();
+  const ext = (shortName.split('.').pop() || '').toLowerCase();
+  const cat = /^(jpe?g|png|gif|webp|bmp)$/.test(ext)
+    ? 'photos'
+    : /^(mp4|mkv|avi|mov|webm|m4v)$/.test(ext)
+      ? 'videos'
+      : 'files';
+
+  el('viewerTitle').textContent = shortName;
+  el('viewerSub').textContent = `${idx + 1} / ${len} • Inside ${zs.zipName}`;
+  el('videoControls').classList.add('hidden');
+  el('centerPlayBtn').classList.add('hidden');
+  el('videoBufferingBox').classList.add('hidden');
+  el('viewerQualityBtn').classList.toggle('hidden', cat !== 'videos');
+  el('viewerTop').style.opacity = '1';
+  el('viewerTop').style.pointerEvents = 'auto';
+  el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Extracting from ZIP...</div></div>';
+
+  let entryUrl = zs.objectUrls.get(f.name);
+  if (!entryUrl) {
+    const blob = await f.async('blob');
+    entryUrl = URL.createObjectURL(blob);
+    zs.objectUrls.set(f.name, entryUrl);
+  }
+  if (state.zipSession !== zs || zs.idx !== idx) return;
+
+  el('viewerDownloadBtn').href = entryUrl;
+  el('viewerDownloadBtn').download = shortName;
+
+  if (cat === 'photos') {
+    el('viewerBody').innerHTML = `<img id="zoomImg" src="${entryUrl}" alt="${escapeHtml(shortName)}" />`;
+    let zoomed = false;
+    el('zoomImg').ondblclick = () => {
+      zoomed = !zoomed;
+      el('zoomImg').style.transform = zoomed ? 'scale(2.2)' : 'scale(1)';
+    };
+  } else if (cat === 'videos') {
+    el('viewerBody').innerHTML = `<video id="activeVideo" src="${entryUrl}" autoplay playsinline></video>`;
+    el('videoControls').classList.remove('hidden');
+    wireTelegramVideoPlayer(el('activeVideo'));
+  } else {
+    el('viewerBody').innerHTML = `
+      <div style="text-align:center;padding:24px">
+        <div>${iconFor('files', 64)}</div>
+        <div style="margin:12px 0;font-weight:600;font-size:16px">${escapeHtml(shortName)}</div>
+        <a href="${entryUrl}" download="${escapeHtml(shortName)}" class="pill-btn" style="text-decoration:none">${icons.download} Save File</a>
+      </div>
+    `;
+  }
+}
+
+async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob = null, fromCache = false) {
   el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Opening ZIP archive...</div></div>';
   try {
-    const resp = await fetch(zipUrl);
-    const buf = await resp.arrayBuffer();
+    const buf = preloadedBlob
+      ? await preloadedBlob.arrayBuffer()
+      : await (await fetch(zipUrl)).arrayBuffer();
     const zip = await JSZip.loadAsync(buf);
     const entries = Object.values(zip.files).filter((f) => !f.dir);
+    const zipSize = preloadedBlob ? preloadedBlob.size : buf.byteLength;
 
     const wrap = document.createElement('div');
     wrap.style.cssText = 'width:100%;height:100%;overflow-y:auto;padding:74px 12px 24px;background:var(--surface)';
+
+    const cacheBar = document.createElement('div');
+    cacheBar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;margin-bottom:10px;border-radius:10px;background:#1e2620;border:1px solid #2e4232;font-size:12px;color:#a5d6a7';
+    cacheBar.innerHTML = `
+      <span>${fromCache ? 'Cached locally' : 'Saved to cache'} (${formatBytes(zipSize)}) • No re-download needed</span>
+      ${zipKey ? `<button id="deleteZipCacheBtn" class="danger-btn" style="width:auto;padding:5px 10px;font-size:12px">Delete Cache</button>` : ''}
+    `;
+    wrap.appendChild(cacheBar);
 
     const search = document.createElement('input');
     search.className = 'modal-search';
@@ -1152,51 +1277,73 @@ async function renderWebZipBrowser(zipUrl, zipName) {
     listEl.className = 'list-view';
     wrap.appendChild(listEl);
 
+    const zs = {
+      zipName,
+      zipKey,
+      entries,
+      filteredEntries: entries,
+      idx: -1,
+      objectUrls: new Map(),
+      showList: () => {
+        zs.idx = -1;
+        if (state.slideshowTimer) { clearInterval(state.slideshowTimer); state.slideshowTimer = null; }
+        el('viewerSlideshowBtn').innerHTML = icons.slideshow;
+        el('viewerSlideshowBtn').style.color = 'var(--text)';
+        el('videoControls').classList.add('hidden');
+        el('centerPlayBtn').classList.add('hidden');
+        el('videoBufferingBox').classList.add('hidden');
+        el('viewerQualityBtn').classList.add('hidden');
+        el('viewerTitle').textContent = zipName;
+        el('viewerSub').textContent = `${entries.length} files • ${formatBytes(zipSize)}`;
+        el('viewerBody').innerHTML = '';
+        el('viewerBody').appendChild(wrap);
+      },
+    };
+    state.zipSession = zs;
+
     const renderList = (q = '') => {
       listEl.innerHTML = '';
-      entries
-        .filter((f) => !q || f.name.toLowerCase().includes(q.toLowerCase()))
-        .forEach((f) => {
-          const shortName = f.name.split('/').pop();
-          const ext = (shortName.split('.').pop() || '').toLowerCase();
-          const cat = /^(jpe?g|png|gif|webp|bmp)$/.test(ext)
-            ? 'photos'
-            : /^(mp4|mkv|avi|mov|webm|m4v)$/.test(ext)
-              ? 'videos'
-              : 'files';
-          const row = document.createElement('div');
-          row.className = 'list-tile';
-          row.innerHTML = `
-            <div class="list-thumb">${iconFor(cat, 24)}</div>
-            <div class="list-info">
-              <div class="list-title">${escapeHtml(shortName)}</div>
-              <div class="list-sub">${escapeHtml(f.name)}</div>
-            </div>
-          `;
-          row.onclick = async () => {
-            const blob = await f.async('blob');
-            const entryUrl = URL.createObjectURL(blob);
-            if (cat === 'photos') {
-              el('viewerBody').innerHTML = `<img src="${entryUrl}" alt="${escapeHtml(shortName)}" />`;
-            } else if (cat === 'videos') {
-              el('viewerBody').innerHTML = `<video id="activeVideo" src="${entryUrl}" autoplay playsinline></video>`;
-              el('videoControls').classList.remove('hidden');
-              wireTelegramVideoPlayer(el('activeVideo'));
-            } else {
-              const a = document.createElement('a');
-              a.href = entryUrl;
-              a.download = shortName;
-              a.click();
-            }
-          };
-          listEl.appendChild(row);
-        });
+      zs.filteredEntries = entries.filter((f) => !q || f.name.toLowerCase().includes(q.toLowerCase()));
+      zs.filteredEntries.forEach((f, entryIdx) => {
+        const shortName = f.name.split('/').pop();
+        const ext = (shortName.split('.').pop() || '').toLowerCase();
+        const cat = /^(jpe?g|png|gif|webp|bmp)$/.test(ext)
+          ? 'photos'
+          : /^(mp4|mkv|avi|mov|webm|m4v)$/.test(ext)
+            ? 'videos'
+            : 'files';
+        const row = document.createElement('div');
+        row.className = 'list-tile';
+        row.innerHTML = `
+          <div class="list-thumb">${iconFor(cat, 24)}</div>
+          <div class="list-info">
+            <div class="list-title">${escapeHtml(shortName)}</div>
+            <div class="list-sub">${escapeHtml(f.name)}</div>
+          </div>
+        `;
+        row.onclick = () => openZipEntryViewer(entryIdx);
+        listEl.appendChild(row);
+      });
     };
 
     search.oninput = (e) => renderList(e.target.value);
     renderList();
     el('viewerBody').innerHTML = '';
     el('viewerBody').appendChild(wrap);
+
+    const delBtn = wrap.querySelector('#deleteZipCacheBtn');
+    if (delBtn && zipKey) {
+      delBtn.onclick = async () => {
+        await deleteCachedZip(zipKey);
+        for (const u of zs.objectUrls.values()) URL.revokeObjectURL(u);
+        state.zipSession = null;
+        state.viewerIdx = -1;
+        el('viewerBody').innerHTML = '';
+        el('viewerModal').classList.add('hidden');
+        setBanner('Cached ZIP deleted. Device storage freed.', false);
+        setTimeout(() => setBanner(null), 2500);
+      };
+    }
   } catch (err) {
     el('viewerBody').innerHTML = `<div style="color:#f2b8b5;padding:24px">Could not open ZIP: ${escapeHtml(err.message)}</div>`;
   }
@@ -1746,6 +1893,14 @@ document.querySelectorAll('.close-btn').forEach((b) => {
 });
 
 el('viewerBackBtn').onclick = () => {
+  if (state.zipSession && state.zipSession.idx >= 0) {
+    state.zipSession.showList();
+    return;
+  }
+  if (state.zipSession) {
+    for (const u of state.zipSession.objectUrls.values()) URL.revokeObjectURL(u);
+    state.zipSession = null;
+  }
   if (activeDownloadToken) activeDownloadToken.cancelled = true;
   if (state.slideshowTimer) { clearInterval(state.slideshowTimer); state.slideshowTimer = null; }
   state.viewerIdx = -1;
@@ -1763,6 +1918,10 @@ el('viewerSlideshowBtn').onclick = () => {
     el('viewerSlideshowBtn').innerHTML = icons.pause(22);
     el('viewerSlideshowBtn').style.color = 'var(--primary)';
     state.slideshowTimer = setInterval(() => {
+      if (state.zipSession && state.zipSession.idx >= 0) {
+        openZipEntryViewer(state.zipSession.idx + 1);
+        return;
+      }
       const len = getFilteredItems().length;
       if (len) openViewer((state.viewerIdx + 1) % len);
     }, 3500);
@@ -1780,14 +1939,26 @@ el('viewerFavBtn').onclick = () => {
     : icons.starOutline(22);
   renderMedia();
 };
-el('prevMediaBtn').onclick = () => openViewer(state.viewerIdx - 1);
-el('nextMediaBtn').onclick = () => openViewer(state.viewerIdx + 1);
+el('prevMediaBtn').onclick = () => {
+  if (state.zipSession && state.zipSession.idx >= 0) openZipEntryViewer(state.zipSession.idx - 1);
+  else openViewer(state.viewerIdx - 1);
+};
+el('nextMediaBtn').onclick = () => {
+  if (state.zipSession && state.zipSession.idx >= 0) openZipEntryViewer(state.zipSession.idx + 1);
+  else openViewer(state.viewerIdx + 1);
+};
 
 let touchStartX = 0;
 el('viewerStage').addEventListener('touchstart', (e) => { touchStartX = e.changedTouches[0].screenX; }, { passive: true });
 el('viewerStage').addEventListener('touchend', (e) => {
   const dx = e.changedTouches[0].screenX - touchStartX;
-  if (Math.abs(dx) > 60) openViewer(dx < 0 ? state.viewerIdx + 1 : state.viewerIdx - 1);
+  if (Math.abs(dx) > 60) {
+    if (state.zipSession && state.zipSession.idx >= 0) {
+      openZipEntryViewer(dx < 0 ? state.zipSession.idx + 1 : state.zipSession.idx - 1);
+    } else {
+      openViewer(dx < 0 ? state.viewerIdx + 1 : state.viewerIdx - 1);
+    }
+  }
 }, { passive: true });
 
 // Mount crisp SVG icons into static controls
