@@ -3,7 +3,7 @@ const { StringSession } = require('telegram/sessions');
 const { CustomFile } = require('telegram/client/uploads');
 const bigInt = require('big-integer');
 const JSZip = require('jszip');
-const { BlobReader, BlobWriter, ZipReader } = require('@zip.js/zip.js');
+const { isSupportedArchive, openWebArchive } = require('./archives');
 const icons = require('./icons');
 
 const APP_API_ID = 25987170;
@@ -720,7 +720,7 @@ function renderMedia() {
       : state.thumbUrls.get(k);
     const isSel = state.selectedIds.has(k);
     const isFav = state.favorites.has(k);
-    const isZipCached = item.name?.toLowerCase().endsWith('.zip') && !!state.cachedZips[k];
+    const isZipCached = isSupportedArchive(item.name) && !!state.cachedZips[k];
     const dateMs = state.remoteMode ? item.date_ms : item.dateMs;
     const dateStr = dateMs ? new Date(dateMs).toLocaleDateString(undefined, { day: '2-digit', month: 'short' }) : '';
 
@@ -1134,7 +1134,7 @@ async function openViewer(idx) {
   el('viewerTop').style.opacity = '1';
   el('viewerTop').style.pointerEvents = 'auto';
 
-  if (item.name.toLowerCase().endsWith('.zip')) {
+  if (isSupportedArchive(item.name)) {
     const cachedBlob = await getCachedZipBlob(k);
     if (myToken.cancelled || state.viewerIdx !== idx) return;
     if (cachedBlob) {
@@ -1226,7 +1226,7 @@ async function openViewer(idx) {
     };
     el('videoControls').classList.remove('hidden');
     wireTelegramVideoPlayer(vid);
-  } else if (item.name.toLowerCase().endsWith('.zip')) {
+  } else if (isSupportedArchive(item.name)) {
     const resp = await fetch(url);
     const zipBlob = await resp.blob();
     await saveZipToCache(k, item.name, zipBlob);
@@ -1272,9 +1272,7 @@ async function openZipEntryViewer(entryIdx) {
   let entryUrl = zs.objectUrls.get(entryName);
   if (!entryUrl) {
     try {
-      const blob = typeof f.getData === 'function'
-        ? await f.getData(new BlobWriter(), zs.password ? { password: zs.password } : undefined)
-        : await f.async('blob');
+      const blob = await f.getBlob();
       entryUrl = URL.createObjectURL(blob);
       zs.objectUrls.set(entryName, entryUrl);
     } catch (err) {
@@ -1310,30 +1308,16 @@ async function openZipEntryViewer(entryIdx) {
 }
 
 async function renderWebZipBrowser(zipUrl, zipName, zipKey = null, preloadedBlob = null, fromCache = false, password = null) {
-  el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Opening ZIP archive...</div></div>';
+  el('viewerBody').innerHTML = '<div style="text-align:center"><div class="spinner" style="margin:0 auto 12px"></div><div style="color:#ccc">Opening archive...</div></div>';
   try {
     const zipBlob = preloadedBlob || await (await fetch(zipUrl)).blob();
     const zipSize = zipBlob.size;
-    const reader = new ZipReader(new BlobReader(zipBlob), password ? { password } : undefined);
-    const allEntries = await reader.getEntries();
-    const entries = allEntries.filter((f) => !f.directory);
-    const hasEncrypted = entries.some((f) => f.encrypted);
-
-    if (hasEncrypted && !password) {
-      showWebZipPasswordPrompt(zipUrl, zipName, zipKey, zipBlob, fromCache, 'This ZIP archive is password-protected');
+    const opened = await openWebArchive(zipBlob, zipName, password);
+    if (opened.status === 'password') {
+      showWebZipPasswordPrompt(zipUrl, zipName, zipKey, zipBlob, fromCache, opened.reason);
       return;
     }
-    if (hasEncrypted && password) {
-      const firstEnc = entries.find((f) => f.encrypted);
-      if (firstEnc) {
-        try {
-          await firstEnc.getData(new BlobWriter(), { password });
-        } catch (_) {
-          showWebZipPasswordPrompt(zipUrl, zipName, zipKey, zipBlob, fromCache, 'Incorrect password. Please try again.');
-          return;
-        }
-      }
-    }
+    const entries = opened.entries;
 
     const wrap = document.createElement('div');
     wrap.style.cssText = 'width:100%;height:100%;overflow-y:auto;padding:74px 12px 24px;background:var(--surface)';

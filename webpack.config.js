@@ -23,6 +23,8 @@ module.exports = {
       fs: false,
       net: false,
       tls: false,
+      module: false,
+      url: false,
     },
     alias: {
       'node-localstorage': false,

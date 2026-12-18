@@ -1,0 +1,1 @@
+(Array.isArray(self.webpackChunkcollectivegalleryweb)?self.webpackChunkcollectivegalleryweb:self.webpackChunkcollectivegalleryweb=[]).push([[781],{781(){}}]);
