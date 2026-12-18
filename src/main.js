@@ -1109,10 +1109,11 @@ async function getDownloadUrl(item, onProgress, cancelToken) {
   return blob ? URL.createObjectURL(blob) : null;
 }
 
+const inFlightDownloads = new Map();
+
 async function openViewer(idx) {
   const filtered = getFilteredItems();
   if (idx < 0 || idx >= filtered.length) return;
-  if (activeDownloadToken) activeDownloadToken.cancelled = true;
   const myToken = { cancelled: false };
   activeDownloadToken = myToken;
 
@@ -1167,34 +1168,83 @@ async function openViewer(idx) {
   }
 
   el('viewerBody').innerHTML = `
-    <div style="text-align:center;width:280px;max-width:85vw">
+    <div style="text-align:center;width:300px;max-width:85vw">
       <div class="spinner" style="margin:0 auto 12px"></div>
       <div id="viewerDlText" style="color:#ccc;font-size:13px;margin-bottom:8px">Downloading 0% (${formatBytes(item.size)})</div>
       <div class="progress-wrap"><div id="viewerDlBar" class="progress-bar"></div></div>
-      <button id="stopViewerDownloadBtn" class="danger-btn" style="width:auto;padding:8px 18px;margin-top:12px">Stop Downloading</button>
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap">
+        <button id="bgViewerDownloadBtn" class="pill-btn" style="padding:8px 14px">Run in Background</button>
+        <button id="stopViewerDownloadBtn" class="danger-btn" style="width:auto;padding:8px 14px">Stop</button>
+      </div>
     </div>
   `;
-  el('stopViewerDownloadBtn').onclick = () => {
-    myToken.cancelled = true;
+  el('bgViewerDownloadBtn').onclick = () => {
     state.viewerIdx = -1;
     el('viewerBody').innerHTML = '';
     el('viewerModal').classList.add('hidden');
   };
 
-  const url = await getDownloadUrl(
-    item,
-    (loaded, total, bps) => {
-      if (myToken.cancelled || state.viewerIdx !== idx) return;
-      const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-      const bar = document.getElementById('viewerDlBar');
-      const txt = document.getElementById('viewerDlText');
-      const spd = bps > 0 ? ` • ${formatBytes(bps)}/s` : '';
-      if (bar) bar.style.width = `${pct}%`;
-      if (txt) txt.textContent = `Downloading ${pct}% (${formatBytes(loaded)} / ${formatBytes(total)})${spd}`;
-    },
-    myToken
-  );
-  if (myToken.cancelled || state.viewerIdx !== idx) return;
+  let job = inFlightDownloads.get(k);
+  if (!job || job.token.cancelled) {
+    const jobToken = { cancelled: false };
+    job = {
+      token: jobToken,
+      loaded: 0,
+      total: item.size || 0,
+      bps: 0,
+      onProgress: null,
+      promise: null,
+    };
+    job.promise = (async () => {
+      try {
+        const dlUrl = await getDownloadUrl(
+          item,
+          (loaded, total, bps) => {
+            job.loaded = loaded;
+            job.total = total;
+            job.bps = bps;
+            if (job.onProgress) job.onProgress(loaded, total, bps);
+          },
+          jobToken
+        );
+        if (!dlUrl || jobToken.cancelled) return null;
+        if (isSupportedArchive(item.name)) {
+          const resp = await fetch(dlUrl);
+          const zipBlob = await resp.blob();
+          await saveZipToCache(k, item.name, zipBlob);
+          return { url: dlUrl, zipBlob };
+        }
+        return { url: dlUrl, zipBlob: null };
+      } finally {
+        inFlightDownloads.delete(k);
+      }
+    })();
+    inFlightDownloads.set(k, job);
+  }
+
+  const updateViewerDlUi = (loaded, total, bps) => {
+    if (state.viewerIdx !== idx) return;
+    const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+    const bar = document.getElementById('viewerDlBar');
+    const txt = document.getElementById('viewerDlText');
+    const spd = bps > 0 ? ` • ${formatBytes(bps)}/s` : '';
+    if (bar) bar.style.width = `${pct}%`;
+    if (txt) txt.textContent = `Downloading ${pct}% (${formatBytes(loaded)} / ${formatBytes(total)})${spd}`;
+  };
+  job.onProgress = updateViewerDlUi;
+  if (job.loaded > 0) updateViewerDlUi(job.loaded, job.total, job.bps);
+
+  el('stopViewerDownloadBtn').onclick = () => {
+    job.token.cancelled = true;
+    inFlightDownloads.delete(k);
+    state.viewerIdx = -1;
+    el('viewerBody').innerHTML = '';
+    el('viewerModal').classList.add('hidden');
+  };
+
+  const result = await job.promise;
+  if (job.token.cancelled || state.viewerIdx !== idx) return;
+  const url = result?.url || null;
 
   if (!url) {
     el('viewerBody').innerHTML = '<div style="color:#f2b8b5;padding:24px;text-align:center">Could not load media (remote device offline or cancelled).</div>';
@@ -1227,9 +1277,7 @@ async function openViewer(idx) {
     el('videoControls').classList.remove('hidden');
     wireTelegramVideoPlayer(vid);
   } else if (isSupportedArchive(item.name)) {
-    const resp = await fetch(url);
-    const zipBlob = await resp.blob();
-    await saveZipToCache(k, item.name, zipBlob);
+    const zipBlob = result?.zipBlob || await (await fetch(url)).blob();
     await renderWebZipBrowser(url, item.name, k, zipBlob, false);
   } else {
     el('viewerBody').innerHTML = `
@@ -1998,7 +2046,6 @@ el('viewerBackBtn').onclick = () => {
     for (const u of state.zipSession.objectUrls.values()) URL.revokeObjectURL(u);
     state.zipSession = null;
   }
-  if (activeDownloadToken) activeDownloadToken.cancelled = true;
   if (state.slideshowTimer) { clearInterval(state.slideshowTimer); state.slideshowTimer = null; }
   state.viewerIdx = -1;
   el('centerPlayBtn').classList.add('hidden');
