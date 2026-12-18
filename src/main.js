@@ -994,7 +994,8 @@ function fetchStreamBlock(item, blockIdx) {
 
 let swReady = false;
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').then(async () => {
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(async (reg) => {
+    reg.update().catch(() => {});
     await navigator.serviceWorker.ready;
     swReady = true;
   }).catch(() => {});
@@ -1016,10 +1017,12 @@ if ('serviceWorker' in navigator) {
         Array.from({ length: lastBlock - firstBlock + 1 }, (_, i) => fetchStreamBlock(item, firstBlock + i))
       );
 
-      // Prefetch next 6 MB (6 blocks) in parallel for fast buffer & zero-stutter playback
-      const maxBlocks = item.size > 0 ? Math.ceil(item.size / BLOCK_SIZE) : lastBlock + 7;
-      for (let b = lastBlock + 1; b <= Math.min(maxBlocks - 1, lastBlock + 6); b++) {
-        fetchStreamBlock(item, b).catch(() => {});
+      // Prefetch next 2 MB (2 blocks) ahead only for sequential playback, not tiny moov probes
+      if (end - start >= 200 * 1024) {
+        const maxBlocks = item.size > 0 ? Math.ceil(item.size / BLOCK_SIZE) : lastBlock + 3;
+        for (let b = lastBlock + 1; b <= Math.min(maxBlocks - 1, lastBlock + 2); b++) {
+          fetchStreamBlock(item, b).catch(() => {});
+        }
       }
 
       const totalWanted = end - start + 1;
@@ -1274,12 +1277,7 @@ async function openViewer(idx) {
       el('videoControls').classList.add('hidden');
       openViewerFallbackDownload(idx, item, k);
     };
-    const metaTimer = setTimeout(() => {
-      if (vid.readyState < 1) triggerFallbackDl();
-    }, 8000);
-    vid.addEventListener('loadedmetadata', () => clearTimeout(metaTimer), { once: true });
     vid.addEventListener('canplay', () => {
-      clearTimeout(metaTimer);
       el('videoBufferingBox').classList.add('hidden');
     });
     vid.addEventListener('error', triggerFallbackDl, { once: true });
