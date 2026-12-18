@@ -610,6 +610,7 @@ function getFilteredItems() {
   return src.filter((item) => {
     const k = state.remoteMode ? item.id : item.key;
     const catOk =
+      (state.category === 'chat') ||
       (state.category === 'all' && (state.isListView || item.category !== 'text')) ||
       (state.category === 'favorites' ? state.favorites.has(k) : item.category === state.category);
     const qOk = !state.search || item.name.toLowerCase().includes(state.search.toLowerCase());
@@ -621,17 +622,17 @@ function updateTabCounts() {
   const src = getCurrentList();
   const keyOf = (x) => (state.remoteMode ? x.id : x.key);
   const counts = {
-    all: src.length,
+    all: src.filter((x) => state.isListView || x.category !== 'text').length,
     photos: src.filter((x) => x.category === 'photos').length,
     videos: src.filter((x) => x.category === 'videos').length,
     archives: src.filter((x) => x.category === 'archives').length,
     files: src.filter((x) => x.category === 'files').length,
     favorites: src.filter((x) => state.favorites.has(keyOf(x))).length,
   };
-  const labels = { all: 'All', photos: 'Photos', videos: 'Videos', archives: 'Zip', files: 'Files', favorites: 'Fav' };
+  const labels = { all: 'All', photos: 'Photos', videos: 'Videos', archives: 'Zip', files: 'Files', favorites: 'Fav', chat: 'Chat' };
   document.querySelectorAll('#tabs .tab').forEach((btn) => {
     const cat = btn.dataset.cat;
-    btn.textContent = `${labels[cat]} (${counts[cat] || 0})`;
+    btn.textContent = cat === 'chat' ? 'Chat' : `${labels[cat]} (${counts[cat] || 0})`;
     btn.classList.toggle('active', state.category === cat);
   });
 }
@@ -645,10 +646,11 @@ function renderMedia() {
   el('normalTopbar').classList.toggle('hidden', selMode);
   el('selectionTopbar').classList.toggle('hidden', !selMode);
   el('selectCountLabel').textContent = `${state.selectedIds.size} selected`;
-  const showChatBar = state.isListView && !state.remoteMode && !!state.activeChannel?.canUpload && !selMode;
+  const inChat = state.isListView || state.category === 'chat';
+  const showChatBar = inChat && !state.remoteMode && !!state.activeChannel?.canUpload && !selMode;
   el('chatBar').classList.toggle('hidden', !showChatBar);
 
-  container.className = state.isListView ? 'list-view' : 'grid-view';
+  container.className = inChat ? 'list-view' : 'grid-view';
   container.innerHTML = '';
 
   if (!filtered.length) {
@@ -669,7 +671,7 @@ function renderMedia() {
 
     const div = document.createElement('div');
     div.dataset.tileKey = k;
-    if (state.isListView) {
+    if (inChat) {
       div.className = `list-tile ${isSel ? 'selected' : ''}`;
       if (item.category === 'text') {
         div.innerHTML = `
@@ -733,11 +735,60 @@ function renderMedia() {
   });
 }
 
-// ---------------- Service Worker Streaming ----------------
+// ---------------- Service Worker Streaming with 4MB Read-Ahead Cache ----------------
+const BLOCK_SIZE = 512 * 1024;
+const streamBlockCache = new Map(); // "key:blockIdx" -> Promise<Uint8Array>
+
+function fetchStreamBlock(item, blockIdx) {
+  const cacheKey = `${item.key}:${blockIdx}`;
+  if (streamBlockCache.has(cacheKey)) return streamBlockCache.get(cacheKey);
+
+  // Evict oldest if > 64 blocks (~32 MB)
+  if (streamBlockCache.size > 64) {
+    const firstKey = streamBlockCache.keys().next().value;
+    streamBlockCache.delete(firstKey);
+  }
+
+  const offset = blockIdx * BLOCK_SIZE;
+  const p = (async () => {
+    const t0 = performance.now();
+    const chunks = [];
+    let got = 0;
+    for await (const chunk of state.client.iterDownload({
+      file: item.msg.media,
+      offset: bigInt(offset),
+      limit: BLOCK_SIZE,
+      requestSize: BLOCK_SIZE,
+    })) {
+      chunks.push(chunk);
+      got += chunk.length;
+    }
+    const elapsedSec = Math.max(0.001, (performance.now() - t0) / 1000);
+    const bps = got / elapsedSec;
+    const spdEl = document.getElementById('videoBufferingText');
+    if (spdEl && bps > 0) spdEl.textContent = `Buffering • ${formatBytes(bps)}/s`;
+
+    const out = new Uint8Array(got);
+    let pos = 0;
+    for (const c of chunks) {
+      out.set(c, pos);
+      pos += c.length;
+    }
+    return out;
+  })().catch((err) => {
+    streamBlockCache.delete(cacheKey);
+    throw err;
+  });
+
+  streamBlockCache.set(cacheKey, p);
+  return p;
+}
+
 let swReady = false;
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').then(() => {
-    swReady = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(async () => {
+    await navigator.serviceWorker.ready;
+    swReady = true;
   }).catch(() => {});
 
   navigator.serviceWorker.addEventListener('message', async (event) => {
@@ -750,31 +801,35 @@ if ('serviceWorker' in navigator) {
         port.postMessage({ error: 'Item not found' });
         return;
       }
-      const t0 = performance.now();
-      const limit = end - start + 1;
-      const chunks = [];
-      let got = 0;
-      for await (const chunk of state.client.iterDownload({
-        file: item.msg.media,
-        offset: bigInt(start),
-        limit,
-        requestSize: 512 * 1024,
-      })) {
-        chunks.push(chunk);
-        got += chunk.length;
-      }
-      const elapsedSec = Math.max(0.001, (performance.now() - t0) / 1000);
-      const bps = got / elapsedSec;
-      const spdEl = document.getElementById('videoBufferingText');
-      if (spdEl && bps > 0) spdEl.textContent = `Buffering • ${formatBytes(bps)}/s`;
 
-      const out = new Uint8Array(got);
-      let pos = 0;
-      for (const c of chunks) {
-        out.set(c, pos);
-        pos += c.length;
+      const firstBlock = Math.floor(start / BLOCK_SIZE);
+      const lastBlock = Math.floor(end / BLOCK_SIZE);
+      const blockBuffers = await Promise.all(
+        Array.from({ length: lastBlock - firstBlock + 1 }, (_, i) => fetchStreamBlock(item, firstBlock + i))
+      );
+
+      // Prefetch next 4 MB (8 blocks) in background for zero-stutter playback
+      const maxBlocks = item.size > 0 ? Math.ceil(item.size / BLOCK_SIZE) : lastBlock + 9;
+      for (let b = lastBlock + 1; b <= Math.min(maxBlocks - 1, lastBlock + 8); b++) {
+        fetchStreamBlock(item, b).catch(() => {});
       }
-      port.postMessage({ buffer: out.buffer }, [out.buffer]);
+
+      const totalWanted = end - start + 1;
+      const out = new Uint8Array(totalWanted);
+      let outPos = 0;
+      for (let i = 0; i < blockBuffers.length; i++) {
+        const blk = blockBuffers[i];
+        const blkStart = (firstBlock + i) * BLOCK_SIZE;
+        const sliceStart = Math.max(0, start - blkStart);
+        const sliceEnd = Math.min(blk.length, end - blkStart + 1);
+        if (sliceEnd > sliceStart) {
+          out.set(blk.subarray(sliceStart, sliceEnd), outPos);
+          outPos += sliceEnd - sliceStart;
+        }
+      }
+      const trimmed = outPos === totalWanted ? out : out.subarray(0, outPos);
+      const transferBuf = trimmed.slice().buffer;
+      port.postMessage({ buffer: transferBuf }, [transferBuf]);
     } catch (err) {
       port.postMessage({ error: err.message || 'Stream error' });
     }
@@ -1355,6 +1410,10 @@ el('zipTabBtn').onclick = () => exportZip(getFilteredItems());
 document.querySelectorAll('#tabs .tab').forEach((btn) => {
   btn.onclick = () => {
     state.category = btn.dataset.cat;
+    if (state.category === 'chat') {
+      state.isListView = true;
+      el('viewToggleBtn').innerHTML = icons.grid;
+    }
     renderMedia();
   };
 });

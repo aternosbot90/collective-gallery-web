@@ -19,16 +19,16 @@ async function handleStreamRequest(request, url) {
 
   const rangeHeader = request.headers.get('range');
   let start = 0;
-  let end = totalSize > 0 ? Math.min(totalSize - 1, 1024 * 1024 - 1) : 1024 * 1024 - 1;
+  let end = totalSize > 0 ? Math.min(totalSize - 1, 512 * 1024 - 1) : 512 * 1024 - 1;
 
   if (rangeHeader) {
     const m = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
     if (m) {
       start = Number(m[1]);
       if (m[2]) {
-        end = Math.min(Number(m[2]), start + 2 * 1024 * 1024 - 1);
+        end = Math.min(Number(m[2]), start + 1024 * 1024 - 1);
       } else {
-        end = totalSize > 0 ? Math.min(totalSize - 1, start + 1024 * 1024 - 1) : start + 1024 * 1024 - 1;
+        end = totalSize > 0 ? Math.min(totalSize - 1, start + 512 * 1024 - 1) : start + 512 * 1024 - 1;
       }
     }
   }
