@@ -449,7 +449,7 @@ async function connectAccount(account) {
   el('app').classList.add('hidden');
   el('authStatus').textContent = 'Connecting to Telegram...';
   showAuthStep('phone');
-  if (account.phone) el('phoneInput').value = account.phone;
+  el('phoneInput').value = account.phone || '+91';
   renderAuthSavedAccounts();
 
   if (state.client) {
@@ -2282,7 +2282,7 @@ function logoutCurrent() {
   el('accountModal').classList.add('hidden');
   state.accounts = state.accounts.filter((a) => a.id !== state.activeAccountId);
   if (!state.accounts.length) {
-    state.accounts = [{ id: 'acc_1', name: 'Primary', phone: '+917678511710', session: '' }];
+    state.accounts = [{ id: 'acc_1', name: 'Primary', phone: '', session: '' }];
   }
   state.activeAccountId = state.accounts[0].id;
   saveAccounts();
@@ -2505,7 +2505,7 @@ document.querySelectorAll('.close-btn').forEach((b) => { b.innerHTML = icons.clo
 
 // Boot
 if (!state.accounts.length) {
-  state.accounts = [{ id: 'acc_1', name: 'Primary', phone: '+917678511710', session: '' }];
+  state.accounts = [{ id: 'acc_1', name: 'Primary', phone: '', session: '' }];
   state.activeAccountId = 'acc_1';
   saveAccounts();
 }
