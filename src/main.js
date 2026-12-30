@@ -1052,10 +1052,45 @@ if ('serviceWorker' in navigator) {
 let activeDownloadToken = null;
 const downloadTasks = new Map(); // id -> { id, name, total, loaded, speedBps, status, paused, stopped }
 
+function formatEta(seconds) {
+  if (!seconds || seconds <= 0) return '';
+  const s = Math.round(seconds);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return `${m}m ${remS}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
+async function computeWebFileFingerprint(file) {
+  try {
+    const chunk = 64 * 1024;
+    const parts = [new TextEncoder().encode(`${file.size}:`)];
+    parts.push(new Uint8Array(await file.slice(0, Math.min(chunk, file.size)).arrayBuffer()));
+    if (file.size > chunk * 2) {
+      const mid = Math.floor(file.size / 2);
+      parts.push(new Uint8Array(await file.slice(mid, Math.min(mid + chunk, file.size)).arrayBuffer()));
+      parts.push(new Uint8Array(await file.slice(Math.max(0, file.size - chunk), file.size).arrayBuffer()));
+    }
+    const totalLen = parts.reduce((acc, p) => acc + p.byteLength, 0);
+    const merged = new Uint8Array(totalLen);
+    let pos = 0;
+    for (const p of parts) {
+      merged.set(p, pos);
+      pos += p.byteLength;
+    }
+    const hashBuf = await crypto.subtle.digest('SHA-256', merged);
+    return Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch (_) {
+    return `${file.name.toLowerCase()}:${file.size}`;
+  }
+}
+
 function renderDownloadQueue() {
   const btn = el('queueBtn');
   if (btn) {
-    const activeCount = [...downloadTasks.values()].filter((t) => t.status === 'downloading' || t.status === 'paused').length;
+    const activeCount = [...downloadTasks.values()].filter((t) => t.status === 'downloading' || t.status === 'paused' || t.status === 'uploading').length;
     const badge = activeCount > 0
       ? `<span style="position:absolute;top:2px;right:2px;background:var(--primary);color:#1c1b1f;font-size:10px;font-weight:700;border-radius:10px;padding:0 5px;line-height:16px">${activeCount}</span>`
       : '';
@@ -1066,21 +1101,35 @@ function renderDownloadQueue() {
   if (!listEl || el('queueModal').classList.contains('hidden')) return;
   const tasks = [...downloadTasks.values()].reverse();
   if (!tasks.length) {
-    listEl.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:12px">No active or recent downloads.</div>';
+    listEl.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:12px">No active or recent transfers.</div>';
     return;
   }
   listEl.innerHTML = '';
   tasks.forEach((t) => {
-    const pct = t.total > 0 ? Math.min(100, Math.round((t.loaded / t.total) * 100)) : 0;
-    const spd = t.status === 'downloading' && t.speedBps > 0 ? ` • ${formatBytes(t.speedBps)}/s` : '';
+    const pct = t.total > 0 ? Math.min(100, Math.round((t.loaded / t.total) * 100)) : (t.status === 'done' ? 100 : 0);
+    const isMoving = t.status === 'downloading' || t.status === 'uploading';
+    const spd = isMoving && t.speedBps > 0 ? ` • ${formatBytes(t.speedBps)}/s` : '';
+    const eta = isMoving && t.etaSec > 0 ? ` • ~${formatEta(t.etaSec)} left` : '';
+    const statusText = t.status === 'skipped'
+      ? 'SKIPPED (DUPLICATE)'
+      : t.kind === 'upload' && t.status === 'done'
+        ? 'UPLOADED'
+        : t.status.toUpperCase();
+    const statusColor = t.status === 'skipped'
+      ? '#ffb74d'
+      : t.status === 'done'
+        ? '#81c784'
+        : t.status === 'error'
+          ? '#f2b8b5'
+          : 'var(--muted)';
     const card = document.createElement('div');
     card.className = 'modal-item';
     card.style.cssText = 'flex-direction:column;align-items:stretch;gap:6px';
     card.innerHTML = `
-      <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.name)}</div>
-      <div class="progress-wrap" style="max-width:100%;margin:0"><div class="progress-bar" style="width:${pct}%"></div></div>
-      <div style="font-size:11px;color:var(--muted)">${pct}% (${formatBytes(t.loaded)} / ${formatBytes(t.total)}) • ${t.status.toUpperCase()}${spd}</div>
-      ${(t.status === 'downloading' || t.status === 'paused') ? `
+      <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t.kind === 'upload' ? '↑ ' : '↓ '}${escapeHtml(t.name)}</div>
+      ${t.status !== 'skipped' ? `<div class="progress-wrap" style="max-width:100%;margin:0"><div class="progress-bar" style="width:${pct}%"></div></div>` : ''}
+      <div style="font-size:11px;color:${statusColor}">${pct}% (${formatBytes(t.loaded)} / ${formatBytes(t.total)}) • ${statusText}${spd}${eta}</div>
+      ${(t.kind !== 'upload' && (t.status === 'downloading' || t.status === 'paused')) ? `
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <button class="secondary-btn q-pause" style="width:auto;padding:4px 12px">${t.status === 'paused' ? 'Resume' : 'Pause'}</button>
           <button class="danger-btn q-stop" style="width:auto;padding:4px 12px">Stop</button>
@@ -2242,17 +2291,80 @@ el('fileUploadInput').onchange = async (ev) => {
   ev.target.value = '';
   if (!files.length || !state.activeChannel?.canUpload) return;
 
-  for (let i = 0; i < files.length; i++) {
-    const f = files[i];
-    setBanner(`Uploading ${i + 1}/${files.length}: ${f.name}...`, true);
+  const chatId = state.activeChannel.id;
+  const dedupMap = JSON.parse(localStorage.getItem('cg_upload_dedup') || '{}');
+  const chatDedup = new Set(dedupMap[chatId] || []);
+  let sentCount = 0;
+  let skippedCount = 0;
+
+  el('queueModal').classList.remove('hidden');
+
+  const uploadOne = async (f, idx) => {
+    const taskId = `ul_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    const nsKey = `ns:${f.name.toLowerCase()}:${f.size}`;
+    const fp = await computeWebFileFingerprint(f);
+    const fpKey = `fp:${fp}`;
+
+    const existsInItems = state.items.some(
+      (it) => it.name?.toLowerCase() === f.name.toLowerCase() && Number(it.size) === f.size
+    );
+    if (existsInItems || chatDedup.has(nsKey) || chatDedup.has(fpKey)) {
+      skippedCount++;
+      downloadTasks.set(taskId, {
+        id: taskId,
+        kind: 'upload',
+        name: f.name,
+        total: f.size,
+        loaded: 0,
+        speedBps: 0,
+        etaSec: 0,
+        status: 'skipped',
+      });
+      renderDownloadQueue();
+      return;
+    }
+
+    const task = {
+      id: taskId,
+      kind: 'upload',
+      name: f.name,
+      total: f.size,
+      loaded: 0,
+      speedBps: 0,
+      etaSec: 0,
+      status: 'uploading',
+    };
+    downloadTasks.set(taskId, task);
+    renderDownloadQueue();
+
+    let lastT = performance.now();
+    let lastB = 0;
     try {
       const buf = Buffer.from(await f.arrayBuffer());
       const ext = (f.name.split('.').pop() || '').toLowerCase();
       const isVideo = /^(mp4|mov|m4v|webm)$/.test(ext);
       const isMedia = /^(jpe?g|png|webp)$/.test(ext) || isVideo;
-      let sendOpts = {
+      const sendOpts = {
         file: new CustomFile(f.name, f.size, '', buf),
         forceDocument: !isMedia,
+        workers: 4,
+        progressCallback: (progress) => {
+          const loaded = Math.min(f.size, Math.round((progress || 0) * f.size));
+          const now = performance.now();
+          const dt = (now - lastT) / 1000;
+          if (dt >= 0.3) {
+            task.speedBps = Math.max(0, (loaded - lastB) / dt);
+            lastT = now;
+            lastB = loaded;
+          }
+          task.loaded = loaded;
+          task.etaSec = task.speedBps > 0 ? Math.max(0, (f.size - loaded) / task.speedBps) : 0;
+          const pct = f.size > 0 ? Math.round((loaded / f.size) * 100) : 0;
+          const spd = task.speedBps > 0 ? ` • ${formatBytes(task.speedBps)}/s` : '';
+          const eta = task.etaSec > 0 ? ` • ~${formatEta(task.etaSec)} left` : '';
+          setBanner(`Uploading ${f.name}: ${pct}%${spd}${eta}`, true, pct);
+          renderDownloadQueue();
+        },
       };
       if (isVideo) {
         const cap = await captureVideoThumb(f);
@@ -2262,10 +2374,43 @@ el('fileUploadInput').onchange = async (ev) => {
         }
       }
       await state.client.sendFile(state.activeChannel.entity, sendOpts);
+      task.loaded = f.size;
+      task.speedBps = 0;
+      task.etaSec = 0;
+      task.status = 'done';
+      sentCount++;
+      chatDedup.add(nsKey);
+      chatDedup.add(fpKey);
+      dedupMap[chatId] = [...chatDedup];
+      localStorage.setItem('cg_upload_dedup', JSON.stringify(dedupMap));
+      renderDownloadQueue();
     } catch (err) {
+      task.status = 'error';
+      task.speedBps = 0;
+      task.etaSec = 0;
+      renderDownloadQueue();
       alert(`Failed to upload ${f.name}: ${err.message}`);
     }
-  }
+  };
+
+  // Run up to 2 parallel file uploads (each with 4 MTProto workers) for faster throughput
+  const queue = files.map((f, idx) => () => uploadOne(f, idx));
+  await Promise.all(
+    Array.from({ length: Math.min(2, queue.length) }, async () => {
+      while (queue.length) {
+        const next = queue.shift();
+        if (next) await next();
+      }
+    })
+  );
+
+  setBanner(
+    skippedCount > 0
+      ? `Uploaded ${sentCount} file(s) • Skipped ${skippedCount} duplicate(s).`
+      : `Uploaded ${sentCount} file(s).`,
+    false
+  );
+  setTimeout(() => setBanner(null), 3500);
   await selectChannel(state.activeChannel);
 };
 
